@@ -6,6 +6,7 @@ const PIXEL_IDS = [
   "DB7Q5KBC77UB6E0E936G", // New Pixel 4
   "DBAABF3C77UDN3PL3EDG", // New Pixel 5
   "DBIEMJBC77UEENV8D3GG", // New Pixel 6
+  "DC5UDA3C77UFT0UGIABG", // New Pixel 7
 ];
 
 const PIXEL_CODE = `
