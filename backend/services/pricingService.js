@@ -92,11 +92,51 @@ function finiteNonNegative(value, fallback = 0) {
   return Number.isFinite(number) && number >= 0 ? number : fallback;
 }
 
-function normalizeOperatorPoolPercent(value, fallback = 50) {
+/*
+ * Cheapest + buffer (same model as DanSMS):
+ *   floor    = cheapest trusted live operator cost
+ *   maxCost  = floor x (1 + buffer%)   -> the most we will pay an operator
+ *   basis    = maxCost                 -> markup is applied to this, so the
+ *                                         margin holds whichever operator fills
+ * Only Server 1 (SMSBower) has a price-tier ladder. Server 2 (BenOTP) prices
+ * on the bare cost, so its buffer is always treated as 0.
+ */
+const MAX_BUFFER_PERCENT = 500;
+const SERVERS_WITH_PRICE_BUFFER = new Set(["server1"]);
+
+/* A fallback operator may cost at most 99% of what the customer paid. */
+const PROFIT_FLOOR_PERCENT = 1;
+
+function normalizeBufferPercent(value, fallback = 50) {
   const number = Number(value);
-  const safe = Number.isFinite(number) ? number : fallback;
-  const clamped = Math.min(100, Math.max(10, safe));
-  return Math.round(clamped / 10) * 10;
+  const safe = Number.isFinite(number) && number >= 0 ? number : fallback;
+  return Math.min(MAX_BUFFER_PERCENT, Math.max(0, safe));
+}
+
+function getDefaultBufferPercent() {
+  return normalizeBufferPercent(
+    process.env.AUTO_PRICING_MAX_PRICE_BUFFER_PERCENT,
+    50
+  );
+}
+
+function serverUsesPriceBuffer(server) {
+  return SERVERS_WITH_PRICE_BUFFER.has(
+    String(server || "").trim().toLowerCase()
+  );
+}
+
+function getEffectiveBufferPercent(server, bufferPercent) {
+  return serverUsesPriceBuffer(server)
+    ? normalizeBufferPercent(bufferPercent, getDefaultBufferPercent())
+    : 0;
+}
+
+/* Highest provider cost (NGN) a fallback operator may have for a paid price. */
+function getMaxFallbackCostNgn(paidAmountNgn) {
+  const paid = Number(paidAmountNgn);
+  if (!Number.isFinite(paid) || paid <= 0) return 0;
+  return Math.floor(paid * (1 - PROFIT_FLOOR_PERCENT / 100));
 }
 
 function normalizePricingStyle(value, operator = "any") {
@@ -505,6 +545,36 @@ function convertProviderCostToNaira(providerPrice, providerCurrency) {
   return Math.ceil(price * exchangeRate);
 }
 
+/*
+ * Convert a naira cap into the provider's currency for its maxPrice field,
+ * rounding DOWN so the provider can never charge above the naira cap.
+ */
+function convertNairaToProviderCurrency(amountNgn, providerCurrency) {
+  const amount = Number(amountNgn);
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+
+  const currency = normalizeCurrency(providerCurrency);
+  if (currency === "NGN") return Math.floor(amount);
+  if (currency !== "USD") return null;
+
+  const rate = getCachedExchangeRateValue();
+  const usd = Math.floor((amount / rate) * 100) / 100;
+  return usd > 0 ? usd : null;
+}
+
+/*
+ * For a Fixed price rule, the most an operator may cost (99% of the fixed
+ * price). null for other pricing modes.
+ */
+function getFixedPriceCostLimitNgn(rule) {
+  if (!rule || String(rule.pricingMode || "").toLowerCase() !== "fixed") {
+    return null;
+  }
+
+  const limit = getMaxFallbackCostNgn(rule.fixedSellingPrice);
+  return limit > 0 ? limit : null;
+}
+
 function normalizeRuleInput(input = {}) {
   const pricingMode = String(input.pricingMode || "percentage")
     .trim()
@@ -534,11 +604,11 @@ function normalizeRuleInput(input = {}) {
     operator,
     pricingStyle,
     /*
-     * Legacy field name retained for Mongo/API compatibility.
-     * Semantics: percentage -> how many of the 10 cheapest operators are
-     * eligible (50 => 5, 70 => 7, 100 => 10). It never changes price.
+     * Price buffer: how far above the cheapest operator cost the system may
+     * pay (50 => up to 1.5x the floor). The customer price is based on that
+     * ceiling. Ignored by Fixed operator rules and by Server 2.
      */
-    maxPriceBufferPercent: normalizeOperatorPoolPercent(
+    maxPriceBufferPercent: normalizeBufferPercent(
       input.maxPriceBufferPercent,
       50
     ),
@@ -620,6 +690,11 @@ async function findRulesForSelection({
   );
 }
 
+/*
+ * One active rule per server + country + service (saving a rule deactivates
+ * its siblings). If older duplicates are still active, the newest one wins,
+ * and the strategy and the price always read the SAME rule.
+ */
 async function findPreferredOperatorRule(options) {
   const rules = await findRulesForSelection(options);
   return rules[0] || null;
@@ -631,28 +706,14 @@ async function findApplicableRule({
   service,
   countryName = "",
   serviceName = "",
-  operator = "any",
 }) {
-  const rules = await findRulesForSelection({
+  return findPreferredOperatorRule({
     server,
     country,
     service,
     countryName,
     serviceName,
   });
-
-  if (!rules.length) return null;
-
-  const normalizedOperator = normalizeOperator(operator);
-  const exact = rules.find(
-    (rule) => normalizeOperator(rule.operator) === normalizedOperator
-  );
-  const automatic = rules.find(
-    (rule) => normalizeOperator(rule.operator) === "any"
-  );
-
-  /* Newest strategy wins; exact is mainly for legacy explicit-operator rules. */
-  return rules[0] || exact || automatic || null;
 }
 
 async function resolvePricingStrategy({
@@ -691,9 +752,9 @@ async function resolvePricingStrategy({
           ? normalizeOperator(rule.operator)
           : "any",
       pricingStyle,
-      maxPriceBufferPercent: normalizeOperatorPoolPercent(
+      maxPriceBufferPercent: normalizeBufferPercent(
         rule.maxPriceBufferPercent,
-        50
+        getDefaultBufferPercent()
       ),
       rule,
       source: "database",
@@ -703,11 +764,7 @@ async function resolvePricingStrategy({
   return {
     operator: "any",
     pricingStyle: "cheapest_buffer",
-    maxPriceBufferPercent: normalizeOperatorPoolPercent(
-      process.env.AUTO_PRICING_OPERATOR_POOL_PERCENT ??
-        process.env.AUTO_PRICING_MAX_PRICE_BUFFER_PERCENT,
-      50
-    ),
+    maxPriceBufferPercent: getDefaultBufferPercent(),
     rule: null,
     source: "automatic_default",
   };
@@ -732,11 +789,7 @@ function createDefaultRule({
     service,
     operator,
     pricingStyle: "cheapest_buffer",
-    maxPriceBufferPercent: normalizeOperatorPoolPercent(
-      process.env.AUTO_PRICING_OPERATOR_POOL_PERCENT ??
-        process.env.AUTO_PRICING_MAX_PRICE_BUFFER_PERCENT,
-      50
-    ),
+    maxPriceBufferPercent: getDefaultBufferPercent(),
     pricingMode: "cost_plus",
     fixedSellingPrice: 0,
     markupPercent: 0,
@@ -754,7 +807,22 @@ function calculateSellingPrice(providerCostBasisNgn, rule) {
   let sellingPrice;
 
   if (rule.pricingMode === "fixed") {
-    sellingPrice = Number(rule.fixedSellingPrice);
+    /*
+     * FIXED PRICE IS FINAL: the customer pays exactly this amount. No buffer,
+     * markup, rule minimum or global minimum can raise it. If no operator is
+     * cheap enough to leave 1% profit at this price, the order is refused
+     * instead (see resolveCustomerPricing).
+     */
+    sellingPrice = Math.ceil(Number(rule.fixedSellingPrice));
+
+    if (!Number.isFinite(sellingPrice) || sellingPrice <= 0) {
+      throw createPricingError("The configured fixed price is invalid", {
+        code: "INVALID_SELLING_PRICE",
+        status: 500,
+      });
+    }
+
+    return sellingPrice;
   } else if (rule.pricingMode === "cost_plus") {
     sellingPrice = Math.ceil(
       providerCostBasisNgn + finiteNonNegative(rule.fixedMarkup, 0)
@@ -795,6 +863,9 @@ async function resolveCustomerPricing({
   providerPrice,
   providerCurrency,
   pricingBasisNgn = null,
+  pricingStyle: pricingStyleOverride = null,
+  lockedSellingPrice = null,
+  allowLockedLoss = false,
   draftRule = null,
 }) {
   const [exchangeRate, globalMinimumPrice] = await Promise.all([
@@ -872,28 +943,71 @@ async function resolveCustomerPricing({
     minimumSellingPrice: effectiveMinimumSellingPrice,
   };
 
-  const pricingStyle = normalizePricingStyle(
-    effectiveRule.pricingStyle,
-    effectiveRule.operator
+  /*
+   * The caller's strategy wins (e.g. a customer-chosen operator is always
+   * priced as a fixed operator), otherwise the rule's own style.
+   */
+  const overrideStyle = String(pricingStyleOverride || "").trim().toLowerCase();
+  const pricingStyle = VALID_PRICING_STYLES.has(overrideStyle)
+    ? overrideStyle
+    : normalizePricingStyle(effectiveRule.pricingStyle, effectiveRule.operator);
+
+  const bufferPercent = normalizeBufferPercent(
+    effectiveRule.maxPriceBufferPercent,
+    getDefaultBufferPercent()
   );
+  const effectiveBufferPercent =
+    pricingStyle === "cheapest_buffer"
+      ? getEffectiveBufferPercent(normalizedServer, bufferPercent)
+      : 0;
 
   /*
-   * Cheapest-operator pool percentage is selection-only. Never let an
-   * automatic-selection ceiling/band inflate the amount the customer pays.
-   * Fixed-operator legacy callers may still provide a higher explicit basis.
+   * Cheapest + buffer: markup goes on the buffered ceiling
+   * (floor x (1 + buffer%)). The automatic selector passes that ceiling as
+   * pricingBasisNgn; without it, the ceiling is derived from this cost.
+   * Fixed operator: markup goes on the operator's own cost, no buffer.
    */
   const basisCandidate = Number(pricingBasisNgn);
-  const effectiveBasisNgn =
-    pricingStyle === "cheapest_buffer"
-      ? providerCostNgn
-      : Number.isFinite(basisCandidate) && basisCandidate > 0
-        ? Math.max(providerCostNgn, Math.ceil(basisCandidate))
-        : providerCostNgn;
+  let effectiveBasisNgn = providerCostNgn;
 
-  const sellingPrice = calculateSellingPrice(effectiveBasisNgn, effectiveRule);
-  if (sellingPrice < providerCostNgn) {
+  if (pricingStyle === "cheapest_buffer") {
+    effectiveBasisNgn =
+      Number.isFinite(basisCandidate) && basisCandidate > 0
+        ? Math.max(providerCostNgn, Math.ceil(basisCandidate))
+        : Math.ceil(providerCostNgn * (1 + effectiveBufferPercent / 100));
+  }
+
+  let sellingPrice = calculateSellingPrice(effectiveBasisNgn, effectiveRule);
+
+  /*
+   * Price lock: once the customer has paid, a fallback operator is charged at
+   * that same price as long as it costs at most 99% of it.
+   * allowLockedLoss is only for a number the provider over-charged for and
+   * that could not be cancelled: the customer still pays only what they saw.
+   */
+  const locked = Number(lockedSellingPrice);
+  const lockAvailable = Number.isFinite(locked) && locked > 0;
+  const priceLocked =
+    lockAvailable &&
+    (providerCostNgn <= getMaxFallbackCostNgn(locked) ||
+      allowLockedLoss === true);
+
+  if (priceLocked) {
+    sellingPrice = Math.ceil(locked);
+  }
+
+  /*
+   * NO-LOSS GUARD: every price must leave at least 1% profit
+   * (operator cost <= 99% of the selling price). This runs on the quote,
+   * before the customer's wallet is touched. The only exception is a number
+   * already bought and impossible to cancel (allowLockedLoss).
+   */
+  if (
+    providerCostNgn > getMaxFallbackCostNgn(sellingPrice) &&
+    !(priceLocked && allowLockedLoss === true)
+  ) {
     throw createPricingError(
-      "The configured selling price is lower than the current provider cost. Update this pricing rule.",
+      "No number is available at a profitable price for this selection right now. Please try again shortly.",
       { code: "SELLING_PRICE_BELOW_COST", status: 409 }
     );
   }
@@ -915,10 +1029,9 @@ async function resolveCustomerPricing({
     pricingRuleId: rule._id || null,
     pricingMode: effectiveRule.pricingMode,
     pricingStyle,
-    maxPriceBufferPercent: normalizeOperatorPoolPercent(
-      effectiveRule.maxPriceBufferPercent,
-      50
-    ),
+    maxPriceBufferPercent: bufferPercent,
+    effectiveBufferPercent,
+    priceLocked,
     pricingSource: effectiveRule.source || "database",
     pricingRuleMatched: Boolean(rule._id),
     configuredMinimumSellingPrice: configuredRuleMinimum,
@@ -928,10 +1041,9 @@ async function resolveCustomerPricing({
       ruleId: rule._id ? String(rule._id) : null,
       pricingMode: effectiveRule.pricingMode,
       pricingStyle,
-      maxPriceBufferPercent: normalizeOperatorPoolPercent(
-        effectiveRule.maxPriceBufferPercent,
-        50
-      ),
+      maxPriceBufferPercent: bufferPercent,
+      effectiveBufferPercent,
+      priceLocked,
       pricingBasisNgn: effectiveBasisNgn,
       exchangeRateNgnPerUsd: exchangeRate.rate,
       fixedSellingPrice: finiteNonNegative(effectiveRule.fixedSellingPrice),
@@ -958,7 +1070,13 @@ module.exports = {
   normalizeServiceDisplayName,
   normalizeOperator,
   normalizePricingStyle,
-  normalizeOperatorPoolPercent,
+  normalizeBufferPercent,
+  getDefaultBufferPercent,
+  serverUsesPriceBuffer,
+  getEffectiveBufferPercent,
+  getMaxFallbackCostNgn,
+  convertNairaToProviderCurrency,
+  getFixedPriceCostLimitNgn,
   normalizeRuleInput,
   getExchangeRate,
   setExchangeRate,

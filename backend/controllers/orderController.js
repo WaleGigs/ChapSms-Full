@@ -63,31 +63,60 @@ function isDefinitiveAvailabilityFailure(error) {
     "OPERATOR_NOT_AVAILABLE",
     "POOL_UNAVAILABLE",
     "NO_OPERATORS",
+    "WRONG_MAX_PRICE",
   ]).has(code);
 }
 
+/*
+ * Purchase order (same ladder as DanSMS):
+ *   1. the buffer pool, cheapest first (always restarts at the cheapest, even
+ *      when the quote came from a cached selection)
+ *   2. the quoted operator, if it was not in the pool
+ *   3. dearer operators, cheapest first, but only while their cost is
+ *      <= 99% of what the customer paid (the price stays the same)
+ * Each one is tried in turn; a sold-out operator moves on to the next.
+ * If the provider gave no operator list, buy without naming one ("any").
+ */
 function buildAutomaticPurchaseCandidates(
   automaticSelection,
-  selectedOperator
+  selectedOperator,
+  maxFallbackCostNgn
 ) {
   const selected =
     normalizeOperator(
       selectedOperator
     );
 
+  const toOperators = (items) =>
+    Array.isArray(items)
+      ? items.map((item) =>
+          normalizeOperator(
+            item?.operator
+          )
+        )
+      : [];
+
+  const affordable = (items) =>
+    Array.isArray(items)
+      ? items.filter(
+          (item) =>
+            Number(
+              item?.providerCostNgn
+            ) <= maxFallbackCostNgn
+        )
+      : [];
+
   const candidates = [
-    selected,
-    ...(
-      Array.isArray(
+    ...toOperators(
+      affordable(
         automaticSelection?.cheapPool
       )
-        ? automaticSelection.cheapPool.map(
-            (item) =>
-              normalizeOperator(
-                item?.operator
-              )
-          )
-        : []
+    ),
+    selected,
+    ...toOperators(
+      affordable(
+        automaticSelection?.fallbackPool
+      )
     ),
   ].filter(
     (operator) =>
@@ -95,9 +124,40 @@ function buildAutomaticPurchaseCandidates(
       operator !== "any"
   );
 
+  if (!candidates.length) {
+    return ["any"];
+  }
+
   return [
     ...new Set(candidates),
   ];
+}
+
+/*
+ * What the provider actually charged for a purchase, in NGN, or null if it
+ * did not say (then the live quote check already covered it).
+ */
+function getActualCostNgn(purchase, quote) {
+  const price = Number(
+    purchase?.providerPrice
+  );
+
+  if (
+    !Number.isFinite(price) ||
+    price <= 0
+  ) {
+    return null;
+  }
+
+  try {
+    return pricingService.convertProviderCostToNaira(
+      price,
+      purchase?.providerCurrency ||
+        quote?.currency
+    );
+  } catch {
+    return null;
+  }
 }
 
 function extractProviderError(error) {
@@ -1403,10 +1463,15 @@ exports.createOrder =
       let preliminaryQuote;
       let automaticSelection =
         null;
-      let fixedOperatorFallbackSelection =
-        null;
       let pricingBasisNgn =
         null;
+
+      /*
+       * The style actually used for this order. A Fixed-operator (pool) rule
+       * becomes "cheapest_buffer" whenever its pool is empty.
+       */
+      let effectivePricingStyle =
+        pricingStrategy.pricingStyle;
 
       /*
        * Only an ADMIN/DATABASE fixed-operator rule gets automatic operator
@@ -1430,37 +1495,36 @@ exports.createOrder =
             )
           : null;
 
-      const fixedFallbackPoolPercent =
-        Number(
-          process.env
-            .FIXED_OPERATOR_FALLBACK_POOL_PERCENT ||
-            100
-        );
-
-      const resolveFixedOperatorFallback =
-        async (excludeOperators = []) =>
-          automaticPricingService
-            .resolveFixedOperatorFallbackQuote({
-              server:
-                normalizedServer,
-              country:
-                normalizedCountry,
-              service:
-                normalizedService,
-              excludeOperators,
-              maxPriceBufferPercent:
-                fixedFallbackPoolPercent,
-            });
+      /* Switch this order to Cheapest + buffer using a buffer selection. */
+      const useBufferSelection =
+        (selection) => {
+          automaticSelection =
+            selection;
+          effectivePricingStyle =
+            "cheapest_buffer";
+          normalizedOperator =
+            selection.operator;
+          preliminaryQuote =
+            selection.quote;
+          pricingBasisNgn =
+            selection.pricingBasisNgn;
+        };
 
       /*
-       * Cheapest + buffer continues to use the normal automatic selector.
+       * Set once a ranked/fallback purchase succeeds: the customer is then
+       * charged exactly the reserved amount (see resolveCustomerPricing).
+       */
+      let lockedSellingPrice =
+        null;
+
+      /*
+       * Cheapest + buffer: the normal automatic selector.
        *
-       * Fixed operator now means:
-       *   1. Try the saved preferred operator first.
-       *   2. If it definitively has no number/stock, select a fallback from
-       *      the cheapest live operators.
-       *   3. Inside that cheap pool, prefer SMSBower's provider-side
-       *      ranking/statistics when available; otherwise use stock/cost.
+       * Pool selection (admin Fixed operator rule):
+       *   1. Try the chosen pool first; if it has a number, price it on its
+       *      own cost + markup.
+       *   2. If it is empty, switch fully to Cheapest + buffer + markup.
+       * A customer-chosen operator stays exact and never switches.
        */
       if (
         pricingStrategy.pricingStyle ===
@@ -1480,91 +1544,59 @@ exports.createOrder =
                   .maxPriceBufferPercent,
             });
 
-        normalizedOperator =
-          automaticSelection.operator;
-
-        preliminaryQuote =
-          automaticSelection.quote;
-
-        pricingBasisNgn =
+        useBufferSelection(
           automaticSelection
-            .pricingBasisNgn;
-      } else {
-        try {
-          preliminaryQuote =
-            await providerManager
-              .getPrice({
-                server:
-                  normalizedServer,
-
-                country:
-                  normalizedCountry,
-
-                service:
-                  normalizedService,
-
-                operator:
-                  normalizedOperator,
-              });
-        } catch (quoteError) {
-          if (
-            !fixedOperatorFallbackEnabled ||
-            !isDefinitiveAvailabilityFailure(
-              quoteError
-            )
-          ) {
-            throw quoteError;
-          }
-
-          fixedOperatorFallbackSelection =
-            await resolveFixedOperatorFallback(
-              [
+        );
+      } else if (
+        fixedOperatorFallbackEnabled
+      ) {
+        const fixedPool =
+          await automaticPricingService
+            .resolveFixedPoolQuote({
+              server:
+                normalizedServer,
+              country:
+                normalizedCountry,
+              service:
+                normalizedService,
+              operator:
                 preferredFixedOperator,
-              ]
-            );
-
-          normalizedOperator =
-            fixedOperatorFallbackSelection
-              .operator;
-
-          preliminaryQuote =
-            fixedOperatorFallbackSelection
-              .quote;
-        }
-
-        /*
-         * Some provider price endpoints return a valid quote with stock=0
-         * instead of throwing NO_NUMBERS. Treat that as a definitive
-         * availability failure and move to the ranked fallback pool.
-         */
-        const fixedQuoteStock =
-          Number(
-            preliminaryQuote?.stock
-          );
+              maxPriceBufferPercent:
+                pricingStrategy
+                  .maxPriceBufferPercent,
+              maxPoolCostNgn:
+                pricingService.getFixedPriceCostLimitNgn(
+                  pricingStrategy.rule
+                ),
+            });
 
         if (
-          fixedOperatorFallbackEnabled &&
-          !fixedOperatorFallbackSelection &&
-          Number.isFinite(
-            fixedQuoteStock
-          ) &&
-          fixedQuoteStock <= 0
+          fixedPool.switchedToBuffer
         ) {
-          fixedOperatorFallbackSelection =
-            await resolveFixedOperatorFallback(
-              [
-                preferredFixedOperator,
-              ]
-            );
-
-          normalizedOperator =
-            fixedOperatorFallbackSelection
-              .operator;
-
+          useBufferSelection(
+            fixedPool.selection
+          );
+        } else {
           preliminaryQuote =
-            fixedOperatorFallbackSelection
-              .quote;
+            fixedPool.quote;
         }
+      } else {
+        /* Customer-chosen operator: exact, no switching. */
+        preliminaryQuote =
+          await providerManager
+            .getPrice({
+              server:
+                normalizedServer,
+
+              country:
+                normalizedCountry,
+
+              service:
+                normalizedService,
+
+              operator:
+                normalizedOperator,
+            });
       }
 
       if (
@@ -1572,8 +1604,7 @@ exports.createOrder =
         "production"
       ) {
         const selectionDebug =
-          automaticSelection ||
-          fixedOperatorFallbackSelection;
+          automaticSelection;
 
         console.log(
           "[Operator selection] purchase selection:",
@@ -1597,9 +1628,9 @@ exports.createOrder =
               selectionDebug
                 ?.candidateCount ||
               0,
-            selectionPercent:
+            bufferPercent:
               selectionDebug
-                ?.selectionPercent ??
+                ?.effectiveBufferPercent ??
               null,
             eligibleCount:
               selectionDebug
@@ -1677,6 +1708,9 @@ exports.createOrder =
               preliminaryQuote.currency,
 
             pricingBasisNgn,
+
+            pricingStyle:
+              effectivePricingStyle,
           });
 
       const reservedAmount =
@@ -1836,6 +1870,139 @@ exports.createOrder =
        * - The fallback candidate must not make the customer pay more than the
        *   amount that was already calculated/reserved for this order.
        */
+      /*
+       * Strict 99% rule: the most any operator may cost us for this order is
+       * 99% of what the customer paid (keeps at least 1% profit).
+       */
+      const maxOperatorCostNgn =
+        pricingService.getMaxFallbackCostNgn(
+          reservedAmount
+        );
+
+      /* Set only when an over-limit number could not be cancelled. */
+      let acceptLockedLoss =
+        false;
+
+      /*
+       * ONE PRICE PER ORDER: the customer pays exactly what they were shown
+       * (the reserved amount) on every purchase path. Nothing is ever added
+       * after the purchase.
+       */
+      lockedSellingPrice =
+        reservedAmount;
+
+      /*
+       * Purchase options for one operator. Server 1 (SMSBower) also gets a
+       * hard maxPrice of 99% of what the customer paid, so the provider itself
+       * refuses to sell above it (it answers WRONG_MAX_PRICE / NO_NUMBERS and
+       * nothing is bought).
+       */
+      const buildBuyOptions =
+        (operator, quoteCurrency) => {
+          const options = {
+            server:
+              normalizedServer,
+            country:
+              normalizedCountry,
+            service:
+              normalizedService,
+            operator,
+          };
+
+          if (
+            normalizedServer ===
+            "server1"
+          ) {
+            const maxPrice =
+              pricingService.convertNairaToProviderCurrency(
+                maxOperatorCostNgn,
+                quoteCurrency
+              );
+
+            if (maxPrice) {
+              options.maxPrice =
+                maxPrice;
+            }
+          }
+
+          return options;
+        };
+
+      /*
+       * STRICT 99% RULE on the price the provider ACTUALLY charged.
+       * Returns:
+       *   "ok"        within the limit
+       *   "cancelled" over the limit and cancelled (nothing kept)
+       *   "kept"      over the limit but the provider refused the cancel
+       *               (SMSBower denies cancels in the first 2 minutes); the
+       *               customer keeps the number at the price they saw and the
+       *               loss is logged. Refunding instead would lose the whole
+       *               cost.
+       */
+      const enforcePurchasedCost =
+        async (boughtOrder, quote, operatorLabel) => {
+          const actualCostNgn =
+            getActualCostNgn(
+              boughtOrder,
+              quote
+            );
+
+          if (
+            actualCostNgn === null ||
+            actualCostNgn <=
+              maxOperatorCostNgn
+          ) {
+            return "ok";
+          }
+
+          let cancelled =
+            false;
+
+          try {
+            await providerManager.cancelOrder(
+              boughtOrder.internalProvider,
+              boughtOrder.providerOrderId
+            );
+            cancelled =
+              true;
+          } catch (cancelError) {
+            console.error(
+              "[99% rule] cancel of over-limit number failed:",
+              cancelError?.message ||
+                cancelError
+            );
+          }
+
+          console.warn(
+            `[99% rule] ${normalizedServer}/${normalizedCountry}/${normalizedService} operator ${operatorLabel} charged ₦${actualCostNgn} (limit ₦${maxOperatorCostNgn}, paid ₦${reservedAmount}) -> ${
+              cancelled
+                ? "cancelled"
+                : "cancel refused, kept at the paid price"
+            }`
+          );
+
+          if (cancelled) {
+            return "cancelled";
+          }
+
+          acceptLockedLoss =
+            true;
+          return "kept";
+        };
+
+      const overLimitCancelledError =
+        () => {
+          const error =
+            new Error(
+              "The provider charged above the price limit, so the number was cancelled"
+            );
+          error.status =
+            409;
+          error.code =
+            "NO_NUMBERS";
+          return error;
+        };
+
       const purchaseFromRankedSelection =
         async ({
           selection,
@@ -1844,11 +2011,13 @@ exports.createOrder =
           logLabel =
             "automatic",
         }) => {
+          /* STRICT 99% RULE, check 1 of 3 (operator list). */
           const purchaseCandidates =
             buildAutomaticPurchaseCandidates(
               selection,
               selection?.operator ||
                 normalizedOperator,
+              maxOperatorCostNgn,
             );
 
           let lastAvailabilityError =
@@ -1920,6 +2089,31 @@ exports.createOrder =
               continue;
             }
 
+            /*
+             * STRICT 99% RULE, check 2 of 3 (live quote): never buy from an
+             * operator whose live cost is above 99% of what the customer paid.
+             * (Check 1 filtered the operator list; check 3 runs on the price
+             * the provider actually charged.)
+             */
+            let candidateCostNgn;
+
+            try {
+              candidateCostNgn =
+                pricingService.convertProviderCostToNaira(
+                  candidateQuote.price,
+                  candidateQuote.currency
+                );
+            } catch {
+              continue;
+            }
+
+            if (
+              candidateCostNgn >
+              maxOperatorCostNgn
+            ) {
+              continue;
+            }
+
             const candidatePricing =
               await pricingService
                 .resolveCustomerPricing({
@@ -1941,6 +2135,15 @@ exports.createOrder =
                     candidateQuote.currency,
                   pricingBasisNgn:
                     customerPricingBasisNgn,
+                  pricingStyle:
+                    effectivePricingStyle,
+
+                  /*
+                   * Any candidate costing <= 99% of the reserved amount is
+                   * charged exactly the reserved amount.
+                   */
+                  lockedSellingPrice:
+                    reservedAmount,
                 });
 
             const candidateSellingPrice =
@@ -1964,24 +2167,44 @@ exports.createOrder =
             }
 
             try {
-              purchasedProviderOrder =
+              const boughtOrder =
                 await providerManager
-                  .buyNumber({
-                    server:
-                      normalizedServer,
-                    country:
-                      normalizedCountry,
-                    service:
-                      normalizedService,
-                    operator:
+                  .buyNumber(
+                    buildBuyOptions(
                       candidateOperator,
-                  });
+                      candidateQuote?.currency
+                    )
+                  );
+
+              /*
+               * STRICT 99% RULE, check 3 of 3 (actual charge): over the limit
+               * -> cancel and try the next operator.
+               */
+              const costCheck =
+                await enforcePurchasedCost(
+                  boughtOrder,
+                  candidateQuote,
+                  candidateOperator
+                );
+
+              if (
+                costCheck ===
+                "cancelled"
+              ) {
+                continue;
+              }
+
+              purchasedProviderOrder =
+                boughtOrder;
 
               normalizedOperator =
                 candidateOperator;
 
               preliminaryQuote =
                 candidateQuote;
+
+              lockedSellingPrice =
+                reservedAmount;
 
               if (
                 process.env.NODE_ENV !==
@@ -2066,7 +2289,8 @@ exports.createOrder =
 
       if (automaticSelection) {
         /*
-         * Existing Cheapest + buffer behaviour.
+         * Cheapest + buffer, including a pool-selection rule whose pool was
+         * already empty when the price was quoted.
          */
         await purchaseFromRankedSelection({
           selection:
@@ -2074,88 +2298,85 @@ exports.createOrder =
           customerPricingBasisNgn:
             pricingBasisNgn,
           logLabel:
-            "Automatic pricing",
+            effectivePricingStyle ===
+              pricingStrategy.pricingStyle
+              ? "Automatic pricing"
+              : "Pool empty, buffer pricing",
         });
       } else if (
         fixedOperatorFallbackEnabled
       ) {
         /*
-         * ADMIN FIXED OPERATOR:
-         *
-         * The configured operator remains the permanent preference.
-         *
-         * If it was healthy during the quote, try it first. If the provider
-         * definitively reports that stock disappeared before the purchase
-         * completed, build a FRESH fallback pool excluding that operator and
-         * continue with the best cheap/ranked candidate.
-         *
-         * If the preferred operator was already unavailable during the quote,
-         * fixedOperatorFallbackSelection is already populated and we can go
-         * directly to the ranked fallback candidates.
+         * POOL SELECTION: the chosen pool had a number at quote time, so try
+         * it first. If it sold out in between, switch fully to Cheapest +
+         * buffer with a FRESH selection that skips this pool. The customer
+         * still pays the amount already reserved (the strict 99% rule caps
+         * what we may pay any operator).
          */
-        if (
-          !fixedOperatorFallbackSelection
-        ) {
-          try {
-            purchasedProviderOrder =
-              await providerManager
-                .buyNumber({
-                  server:
-                    normalizedServer,
-                  country:
-                    normalizedCountry,
-                  service:
-                    normalizedService,
-                  operator:
-                    preferredFixedOperator,
-                });
-
-            normalizedOperator =
-              preferredFixedOperator;
-          } catch (purchaseError) {
-            if (
-              !isDefinitiveAvailabilityFailure(
-                purchaseError
-              )
-            ) {
-              throw purchaseError;
-            }
-
-            fixedOperatorFallbackSelection =
-              await resolveFixedOperatorFallback(
-                [
+        try {
+          const boughtOrder =
+            await providerManager
+              .buyNumber(
+                buildBuyOptions(
                   preferredFixedOperator,
-                ]
+                  preliminaryQuote?.currency
+                )
               );
 
-            normalizedOperator =
-              fixedOperatorFallbackSelection
-                .operator;
-
-            preliminaryQuote =
-              fixedOperatorFallbackSelection
-                .quote;
+          /* Over the 99% limit and cancelled -> treat the pool as empty. */
+          if (
+            (await enforcePurchasedCost(
+              boughtOrder,
+              preliminaryQuote,
+              preferredFixedOperator
+            )) === "cancelled"
+          ) {
+            throw overLimitCancelledError();
           }
-        }
 
-        if (
-          !purchasedProviderOrder &&
-          fixedOperatorFallbackSelection
-        ) {
+          purchasedProviderOrder =
+            boughtOrder;
+
+          normalizedOperator =
+            preferredFixedOperator;
+        } catch (purchaseError) {
+          if (
+            !isDefinitiveAvailabilityFailure(
+              purchaseError
+            )
+          ) {
+            throw purchaseError;
+          }
+
+          const bufferSelection =
+            await automaticPricingService
+              .resolveAutomaticQuote({
+                server:
+                  normalizedServer,
+                country:
+                  normalizedCountry,
+                service:
+                  normalizedService,
+                maxPriceBufferPercent:
+                  pricingStrategy
+                    .maxPriceBufferPercent,
+                excludeOperators: [
+                  preferredFixedOperator,
+                ],
+                fresh: true,
+              });
+
+          useBufferSelection(
+            bufferSelection
+          );
+
           await purchaseFromRankedSelection({
             selection:
-              fixedOperatorFallbackSelection,
-
-            /*
-             * Fixed-operator pricing should be recalculated from each actual
-             * fallback operator's provider cost/rule. Do not carry a previous
-             * operator's cost basis into the fallback.
-             */
+              bufferSelection,
             customerPricingBasisNgn:
-              null,
-
+              pricingBasisNgn,
             logLabel:
-              "Fixed operator fallback",
+              "Pool sold out, buffer pricing",
           });
         }
       } else {
@@ -2163,18 +2384,27 @@ exports.createOrder =
          * Customer-selected/manual operator remains exact. Only an admin
          * database fixed-operator rule receives automatic fallback.
          */
-        purchasedProviderOrder =
+        const boughtOrder =
           await providerManager
-            .buyNumber({
-              server:
-                normalizedServer,
-              country:
-                normalizedCountry,
-              service:
-                normalizedService,
-              operator:
+            .buyNumber(
+              buildBuyOptions(
                 normalizedOperator,
-            });
+                preliminaryQuote?.currency
+              )
+            );
+
+        if (
+          (await enforcePurchasedCost(
+            boughtOrder,
+            preliminaryQuote,
+            normalizedOperator
+          )) === "cancelled"
+        ) {
+          throw overLimitCancelledError();
+        }
+
+        purchasedProviderOrder =
+          boughtOrder;
       }
 
       const providerPrice =
@@ -2239,6 +2469,14 @@ exports.createOrder =
             providerCurrency,
 
             pricingBasisNgn,
+
+            pricingStyle:
+              effectivePricingStyle,
+
+            lockedSellingPrice,
+
+            allowLockedLoss:
+              acceptLockedLoss,
           });
 
       const finalAmount =

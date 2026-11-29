@@ -9,24 +9,18 @@ function positiveInteger(value, fallback, maximum = 20) {
   return Math.min(parsed, maximum);
 }
 
-function finiteNonNegative(value, fallback = 0) {
-  const number = Number(value);
-  return Number.isFinite(number) && number >= 0 ? number : fallback;
-}
-
-function normalizePoolPercent(value, fallback = 50) {
-  const number = Number(value);
-  const safe = Number.isFinite(number) ? number : fallback;
-  const clamped = Math.min(100, Math.max(10, safe));
-  return Math.round(clamped / 10) * 10;
-}
-
-function getCandidateLimit(percent) {
-  return Math.min(10, Math.max(1, Math.ceil(normalizePoolPercent(percent) / 10)));
-}
-
 function getCacheTtlMs() {
   return positiveInteger(process.env.AUTO_OPERATOR_CACHE_TTL_MS, 15000, 120000);
+}
+
+/*
+ * Operators with at least this much stock are "trusted" for the price floor
+ * (large wholesale operators deliver reliably; tiny-stock ones often fail).
+ * Same rule as DanSMS: >= 100, else >= 10, else any live operator.
+ */
+function getMinTrustedStock() {
+  const configured = Number(process.env.AUTO_PRICING_MIN_OPERATOR_STOCK);
+  return Number.isFinite(configured) && configured >= 0 ? configured : 100;
 }
 
 function getOperatorId(operator) {
@@ -144,88 +138,119 @@ function tierWeight(tier) {
 }
 
 /*
- * IMPORTANT:
- * Price determines only WHICH operators are candidates.
- * It does not determine the customer's selling price.
- *
- * Within that cheapest candidate pool, prefer SMSBower's own provider-side
- * ranking/statistics when present. getTopCountriesByService exposes Gold
- * partners in provider order. If SMSBower does not expose a ranking for the
- * requested pair, live stock is the fallback and lower cost breaks ties.
+ * Cheapest first (maximum profit, like DanSMS's "target the floor" step).
+ * Equal costs are broken by SMSBower's provider statistics, then stock.
  */
-function rankCandidatePool(pool) {
-  return [...pool].sort((first, second) => {
-    const firstTier = tierWeight(first.providerTier);
-    const secondTier = tierWeight(second.providerTier);
-
-    if (secondTier !== firstTier) {
-      return secondTier - firstTier;
-    }
-
-    const firstRank = Number(first.providerRank);
-    const secondRank = Number(second.providerRank);
-    const firstHasRank = Number.isFinite(firstRank) && firstRank > 0;
-    const secondHasRank = Number.isFinite(secondRank) && secondRank > 0;
-
-    if (firstHasRank !== secondHasRank) {
-      return firstHasRank ? -1 : 1;
-    }
-
-    if (firstHasRank && secondHasRank && firstRank !== secondRank) {
-      return firstRank - secondRank;
-    }
-
-    const firstReliability = Number(first.providerReliability);
-    const secondReliability = Number(second.providerReliability);
-    const firstHasReliability = Number.isFinite(firstReliability);
-    const secondHasReliability = Number.isFinite(secondReliability);
-
-    if (firstHasReliability !== secondHasReliability) {
-      return firstHasReliability ? -1 : 1;
-    }
-
-    if (
-      firstHasReliability &&
-      secondHasReliability &&
-      firstReliability !== secondReliability
-    ) {
-      return secondReliability - firstReliability;
-    }
-
-    if (second.stock !== first.stock) {
-      return second.stock - first.stock;
-    }
-
+function compareCheapestFirst(first, second) {
+  if (first.providerCostNgn !== second.providerCostNgn) {
     return first.providerCostNgn - second.providerCostNgn;
-  });
+  }
+
+  const tierDifference =
+    tierWeight(second.providerTier) - tierWeight(first.providerTier);
+  if (tierDifference !== 0) return tierDifference;
+
+  const firstRank = Number(first.providerRank);
+  const secondRank = Number(second.providerRank);
+  const firstHasRank = Number.isFinite(firstRank) && firstRank > 0;
+  const secondHasRank = Number.isFinite(secondRank) && secondRank > 0;
+
+  if (firstHasRank !== secondHasRank) return firstHasRank ? -1 : 1;
+  if (firstHasRank && secondHasRank && firstRank !== secondRank) {
+    return firstRank - secondRank;
+  }
+
+  const firstReliability = Number(first.providerReliability);
+  const secondReliability = Number(second.providerReliability);
+  const firstHasReliability = Number.isFinite(firstReliability);
+  const secondHasReliability = Number.isFinite(secondReliability);
+
+  if (firstHasReliability !== secondHasReliability) {
+    return firstHasReliability ? -1 : 1;
+  }
+  if (
+    firstHasReliability &&
+    secondHasReliability &&
+    firstReliability !== secondReliability
+  ) {
+    return secondReliability - firstReliability;
+  }
+
+  return second.stock - first.stock;
 }
 
-function buildSelectionPool(candidates, percent) {
-  const selectionPercent = normalizePoolPercent(percent, 50);
-  const candidateLimit = getCandidateLimit(selectionPercent);
+/* Floor = cheapest operator among the most trusted stock tier available. */
+function getFloorCostNgn(candidates) {
+  const minimum = getMinTrustedStock();
+  const lowStock = Math.floor(minimum / 10);
 
-  const sortedByPrice = [...candidates].sort((first, second) => {
-    if (first.providerCostNgn !== second.providerCostNgn) {
-      return first.providerCostNgn - second.providerCostNgn;
-    }
-    return second.stock - first.stock;
-  });
+  let trusted = candidates.filter((item) => item.stock >= minimum);
+  if (!trusted.length) {
+    trusted = candidates.filter((item) => item.stock >= lowStock);
+  }
+  if (!trusted.length) trusted = candidates;
 
-  const cheapestPool = sortedByPrice.slice(0, candidateLimit);
-  const ranked = rankCandidatePool(cheapestPool);
+  return trusted.reduce(
+    (lowest, item) => Math.min(lowest, item.providerCostNgn),
+    Number.POSITIVE_INFINITY
+  );
+}
+
+/*
+ * pool     = operators costing <= floor x (1 + buffer%), cheapest first
+ * fallback = the more expensive operators, cheapest first. At purchase they
+ *            may be used only while they cost <= 99% of what the customer paid.
+ */
+function buildSelectionPool(candidates, { server, bufferPercent }) {
+  const sorted = [...candidates].sort(compareCheapestFirst);
+  const floorCostNgn = getFloorCostNgn(sorted);
+  const effectiveBufferPercent = pricingService.getEffectiveBufferPercent(
+    server,
+    bufferPercent
+  );
+  const maxCostNgn = Math.ceil(floorCostNgn * (1 + effectiveBufferPercent / 100));
+
+  const pool = sorted.filter((item) => item.providerCostNgn <= maxCostNgn);
+  const fallback = sorted.filter((item) => item.providerCostNgn > maxCostNgn);
 
   return {
-    selectionPercent,
-    candidateLimit,
-    floorCostNgn: sortedByPrice[0]?.providerCostNgn || 0,
-    ranked,
+    bufferPercent: pricingService.normalizeBufferPercent(bufferPercent),
+    effectiveBufferPercent,
+    floorCostNgn,
+    maxCostNgn,
+    pool,
+    fallback,
   };
 }
 
-function cacheKey({ server, country, service, selectionPercent, exchangeRate }) {
-  return [server, country, service, selectionPercent, exchangeRate]
+function cacheKey({ server, country, service, bufferPercent, exchangeRate, excluded }) {
+  return [
+    server,
+    country,
+    service,
+    bufferPercent,
+    exchangeRate,
+    [...excluded].sort().join(","),
+  ]
     .map((value) => String(value ?? "").trim().toLowerCase())
     .join("|");
+}
+
+/* Responses that prove an operator/pool has no number right now. */
+const POOL_EMPTY_CODES = new Set([
+  "NO_NUMBERS",
+  "NO_NUMBER",
+  "NO_STOCK",
+  "OPERATOR_NOT_AVAILABLE",
+  "POOL_UNAVAILABLE",
+  "NO_OPERATORS",
+  "WRONG_MAX_PRICE",
+]);
+
+function isPoolEmptyError(error) {
+  return POOL_EMPTY_CODES.has(
+    String(error?.code || "").trim().toUpperCase()
+  );
 }
 
 function getCached(key) {
@@ -325,18 +350,14 @@ async function buildFreshSelection({
     throw error;
   }
 
-  const pool = buildSelectionPool(candidates, maxPriceBufferPercent);
-
-  if (!pool.ranked.length) {
-    const error = new Error("No automatic operator candidate is currently available");
-    error.status = 409;
-    error.code = "NO_NUMBERS";
-    throw error;
-  }
+  const selection = buildSelectionPool(candidates, {
+    server,
+    bufferPercent: maxPriceBufferPercent,
+  });
 
   let lastError = null;
 
-  for (const candidate of pool.ranked) {
+  for (const candidate of selection.pool) {
     try {
       const quote = await quoteOperator({
         server,
@@ -350,50 +371,36 @@ async function buildFreshSelection({
         quote.currency
       );
 
-      const selected = {
-        ...candidate,
-        providerCostNgn: freshCostNgn,
-      };
-
-      const providerStatsAvailable =
-        Boolean(selected.providerTier) ||
-        (selected.providerRank !== null &&
-          selected.providerRank !== undefined &&
-          Number.isFinite(Number(selected.providerRank))) ||
-        (selected.providerReliability !== null &&
-          selected.providerReliability !== undefined &&
-          Number.isFinite(Number(selected.providerReliability)));
-
       return {
         operator: candidate.operator,
         quote,
-        selected,
+        selected: { ...candidate, providerCostNgn: freshCostNgn },
         candidateCount: candidates.length,
-        eligibleCount: pool.ranked.length,
-        candidateLimit: pool.candidateLimit,
-        selectionPercent: pool.selectionPercent,
-        maxPriceBufferPercent: pool.selectionPercent,
-        floorCostNgn: pool.floorCostNgn,
+        eligibleCount: selection.pool.length,
+        bufferPercent: selection.bufferPercent,
+        effectiveBufferPercent: selection.effectiveBufferPercent,
+        maxPriceBufferPercent: selection.bufferPercent,
+        floorCostNgn: selection.floorCostNgn,
+        maxCostNgn: selection.maxCostNgn,
 
         /*
-         * This must be the ACTUAL selected operator cost. The operator-pool
-         * percentage is selection-only and is never allowed to inflate price.
+         * The customer price is based on the buffered ceiling, so the margin
+         * holds whichever pool operator fills the order. If the live quote
+         * moved above the ceiling, the live cost is used instead.
          */
-        pricingBasisNgn: freshCostNgn,
+        pricingBasisNgn: Math.max(selection.maxCostNgn, freshCostNgn),
 
-        providerTier: selected.providerTier || null,
-        providerRank: selected.providerRank ?? null,
-        providerSalesCount: selected.providerSalesCount ?? null,
+        providerTier: candidate.providerTier || null,
+        providerRank: candidate.providerRank ?? null,
+        providerSalesCount: candidate.providerSalesCount ?? null,
         providerReliability:
-          Number.isFinite(selected.providerReliability)
-            ? selected.providerReliability
+          Number.isFinite(candidate.providerReliability)
+            ? candidate.providerReliability
             : null,
-        providerStatsSource: selected.providerStatsSource || null,
-        providerStatsAvailable,
-        cheapPool: pool.ranked.map(summarizeCandidate),
-        strategy: providerStatsAvailable
-          ? "cheapest_n_smsbower_provider_ranking"
-          : "cheapest_n_live_stock_fallback",
+        providerStatsSource: candidate.providerStatsSource || null,
+        cheapPool: selection.pool.map(summarizeCandidate),
+        fallbackPool: selection.fallback.map(summarizeCandidate),
+        strategy: "cheapest_buffer",
       };
     } catch (error) {
       lastError = error;
@@ -413,18 +420,24 @@ async function resolveAutomaticQuote({
   country,
   service,
   maxPriceBufferPercent = 50,
+  excludeOperators = [],
+  fresh = false,
 }) {
   const exchangeRate = await pricingService.getExchangeRate();
-  const selectionPercent = normalizePoolPercent(maxPriceBufferPercent, 50);
+  const bufferPercent = pricingService.normalizeBufferPercent(
+    maxPriceBufferPercent
+  );
+  const excluded = normalizeExcludedOperators(excludeOperators);
   const key = cacheKey({
     server,
     country,
     service,
-    selectionPercent,
+    bufferPercent,
     exchangeRate: exchangeRate.rate,
+    excluded,
   });
 
-  const cached = getCached(key);
+  const cached = fresh ? null : getCached(key);
 
   if (cached?.operator) {
     try {
@@ -443,7 +456,7 @@ async function resolveAutomaticQuote({
       return {
         ...cached,
         quote,
-        pricingBasisNgn: costNgn,
+        pricingBasisNgn: Math.max(cached.maxCostNgn, costNgn),
         selected: cached.selected
           ? { ...cached.selected, providerCostNgn: costNgn }
           : null,
@@ -459,35 +472,19 @@ async function resolveAutomaticQuote({
       server,
       country,
       service,
-      maxPriceBufferPercent: selectionPercent,
+      maxPriceBufferPercent: bufferPercent,
+      excludeOperators: [...excluded],
     });
 
-    putCached(key, {
-      operator: selection.operator,
-      selected: selection.selected,
-      candidateCount: selection.candidateCount,
-      eligibleCount: selection.eligibleCount,
-      candidateLimit: selection.candidateLimit,
-      selectionPercent: selection.selectionPercent,
-      maxPriceBufferPercent: selection.maxPriceBufferPercent,
-      floorCostNgn: selection.floorCostNgn,
-      pricingBasisNgn: selection.pricingBasisNgn,
-      providerTier: selection.providerTier,
-      providerRank: selection.providerRank,
-      providerSalesCount: selection.providerSalesCount,
-      providerReliability: selection.providerReliability,
-      providerStatsSource: selection.providerStatsSource,
-      providerStatsAvailable: selection.providerStatsAvailable,
-      cheapPool: selection.cheapPool,
-      strategy: selection.strategy,
-    });
+    const { quote, ...cacheable } = selection;
+    putCached(key, cacheable);
 
     return selection;
   } catch (operatorError) {
     /*
-     * Read-only fallback only. If operator-list/statistics lookup is temporarily
-     * unavailable, keep pricing usable with the provider's normal quote. The
-     * selector percentage still never changes the selling-price basis.
+     * Operator list unavailable: price from the provider's own quote, with the
+     * same buffer applied to it. The purchase then buys without naming an
+     * operator ("any").
      */
     try {
       const quote = await providerManager.getPrice({
@@ -497,9 +494,24 @@ async function resolveAutomaticQuote({
         operator: "any",
       });
 
+      /* Never let the "any" quote hand back an excluded (empty) pool. */
+      const quotedOperator = String(quote?.operator || "")
+        .trim()
+        .toLowerCase();
+      if (quotedOperator && excluded.has(quotedOperator)) {
+        throw operatorError;
+      }
+
       const providerCostNgn = pricingService.convertProviderCostToNaira(
         quote.price,
         quote.currency
+      );
+      const effectiveBufferPercent = pricingService.getEffectiveBufferPercent(
+        server,
+        bufferPercent
+      );
+      const maxCostNgn = Math.ceil(
+        providerCostNgn * (1 + effectiveBufferPercent / 100)
       );
 
       return {
@@ -509,18 +521,19 @@ async function resolveAutomaticQuote({
         selected: null,
         candidateCount: 0,
         eligibleCount: 0,
-        candidateLimit: getCandidateLimit(selectionPercent),
-        selectionPercent,
-        maxPriceBufferPercent: selectionPercent,
+        bufferPercent,
+        effectiveBufferPercent,
+        maxPriceBufferPercent: bufferPercent,
         floorCostNgn: providerCostNgn,
-        pricingBasisNgn: providerCostNgn,
+        maxCostNgn,
+        pricingBasisNgn: maxCostNgn,
         providerTier: null,
         providerRank: null,
         providerSalesCount: null,
         providerReliability: null,
         providerStatsSource: null,
-        providerStatsAvailable: false,
         cheapPool: [],
+        fallbackPool: [],
         strategy: "provider_any_fallback",
       };
     } catch {
@@ -529,43 +542,89 @@ async function resolveAutomaticQuote({
   }
 }
 
-
-async function resolveFixedOperatorFallbackQuote({
+/*
+ * Pool selection (admin Fixed operator rule):
+ *   - The chosen pool has a number -> price it on its own cost + markup
+ *     (buffer ignored).
+ *   - The chosen pool is empty -> switch fully to Cheapest + buffer + markup
+ *     (that price, cheapest-first ladder, 99% rule), skipping the empty pool.
+ * Every request checks the chosen pool first, so it takes over again as soon
+ * as it has stock.
+ *
+ * Returns { switchedToBuffer: false, operator, quote }
+ *      or { switchedToBuffer: true, selection } (a resolveAutomaticQuote result)
+ */
+async function resolveFixedPoolQuote({
   server,
   country,
   service,
-  excludeOperators = [],
-  maxPriceBufferPercent = 100,
+  operator,
+  maxPriceBufferPercent = 50,
+  fresh = false,
+  maxPoolCostNgn = null,
 }) {
-  /*
-   * Fixed-operator failover deliberately bypasses the normal selection cache.
-   * We need a fresh provider list after the preferred fixed operator reports
-   * NO_NUMBERS/NO_STOCK so we do not immediately select that same operator
-   * from stale cached data.
-   *
-   * The fallback still follows the normal selector:
-   *   1. Keep only live-stock operators with valid prices.
-   *   2. Consider the cheapest N candidates.
-   *   3. Prefer SMSBower provider-side ranking/statistics when available.
-   *   4. Otherwise prefer live stock, then lower cost.
-   */
-  const selection = await buildFreshSelection({
+  const pool = String(operator || "").trim().toLowerCase();
+  const costLimit = Number(maxPoolCostNgn);
+
+  try {
+    const quote = await providerManager.getPrice({
+      server,
+      country,
+      service,
+      operator: pool,
+    });
+
+    const price = Number(quote?.price);
+    const stock = Number(quote?.stock);
+    const hasNumber =
+      Number.isFinite(price) &&
+      price > 0 &&
+      !(Number.isFinite(stock) && stock <= 0);
+
+    /*
+     * With a Fixed price, a pool costing more than 99% of that price would
+     * sell at a loss, so it counts as unusable and buffer pricing takes over.
+     */
+    let affordable = true;
+    if (hasNumber && Number.isFinite(costLimit) && costLimit > 0) {
+      try {
+        affordable =
+          pricingService.convertProviderCostToNaira(price, quote.currency) <=
+          costLimit;
+      } catch {
+        affordable = false;
+      }
+    }
+
+    if (hasNumber && affordable) {
+      return { switchedToBuffer: false, operator: pool, quote };
+    }
+  } catch (error) {
+    /* Unknown failures (timeouts, bad responses) are not "empty": surface them. */
+    if (!isPoolEmptyError(error)) throw error;
+  }
+
+  const selection = await resolveAutomaticQuote({
     server,
     country,
     service,
     maxPriceBufferPercent,
-    excludeOperators,
+    excludeOperators: [pool],
+    fresh,
   });
 
   return {
-    ...selection,
-    strategy: `fixed_operator_failover_${selection.strategy}`,
+    switchedToBuffer: true,
+    selection: {
+      ...selection,
+      strategy: `fixed_pool_empty_${selection.strategy}`,
+    },
   };
 }
 
 module.exports = {
   resolveAutomaticQuote,
-  resolveFixedOperatorFallbackQuote,
-  normalizePoolPercent,
-  getCandidateLimit,
+  resolveFixedPoolQuote,
+  buildSelectionPool,
+  isPoolEmptyError,
 };

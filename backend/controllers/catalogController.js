@@ -451,20 +451,46 @@ exports.getPrice = async (req, res) => {
     let quote;
     let automaticSelection = null;
     let pricingBasisNgn = null;
+    let effectivePricingStyle = pricingStrategy.pricingStyle;
+
+    const useBufferSelection = (selection) => {
+      automaticSelection = selection;
+      effectivePricingStyle = "cheapest_buffer";
+      operator = selection.operator;
+      quote = selection.quote;
+      pricingBasisNgn = selection.pricingBasisNgn;
+    };
 
     if (pricingStrategy.pricingStyle === "cheapest_buffer") {
-      automaticSelection =
+      useBufferSelection(
         await automaticPricingService.resolveAutomaticQuote({
           server,
           country,
           service,
           maxPriceBufferPercent:
             pricingStrategy.maxPriceBufferPercent,
+        })
+      );
+    } else if (pricingStrategy.source === "database") {
+      /* Pool selection: chosen pool if it has a number, else buffer pricing. */
+      const fixedPool =
+        await automaticPricingService.resolveFixedPoolQuote({
+          server,
+          country,
+          service,
+          operator: pricingStrategy.operator,
+          maxPriceBufferPercent:
+            pricingStrategy.maxPriceBufferPercent,
+          maxPoolCostNgn: pricingService.getFixedPriceCostLimitNgn(
+            pricingStrategy.rule
+          ),
         });
 
-      operator = automaticSelection.operator;
-      quote = automaticSelection.quote;
-      pricingBasisNgn = automaticSelection.pricingBasisNgn;
+      if (fixedPool.switchedToBuffer) {
+        useBufferSelection(fixedPool.selection);
+      } else {
+        quote = fixedPool.quote;
+      }
     } else {
       quote = await providerManager.getPrice({
         server,
@@ -485,6 +511,7 @@ exports.getPrice = async (req, res) => {
         providerPrice: quote.price,
         providerCurrency: quote.currency,
         pricingBasisNgn,
+        pricingStyle: effectivePricingStyle,
       });
 
     if (process.env.NODE_ENV !== "production") {

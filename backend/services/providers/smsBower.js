@@ -247,6 +247,22 @@ function classifyProviderError(value) {
     );
   }
 
+  /*
+   * Every number is above the maxPrice cap we sent: nothing was bought, so
+   * this is a safe "no number at this price" answer.
+   */
+  if (upper.startsWith("WRONG_MAX_PRICE")) {
+    return createProviderError(
+      "No SMSBower number is available within the price cap",
+      {
+        status: 409,
+        code: "WRONG_MAX_PRICE",
+        retryable: false,
+        rawResponse: text,
+      }
+    );
+  }
+
   if (
     upper.includes("NO_BALANCE") ||
     upper.includes(
