@@ -1182,14 +1182,14 @@ export default function PricingRuleForm({
           "cheapest_buffer" && (
           <div>
             <label className="text-sm font-bold">
-              Cheapest operator pool (%)
+              Price buffer (%)
             </label>
 
             <input
               type="number"
-              min="10"
-              max="100"
-              step="10"
+              min="0"
+              max="500"
+              step="5"
               value={
                 form.maxPriceBufferPercent
               }
@@ -1204,7 +1204,7 @@ export default function PricingRuleForm({
             />
 
             <p className="mt-2 text-xs leading-5 text-[var(--muted-foreground)]">
-              This controls operator selection only — it does not change the customer price. 50 selects from the 5 cheapest live operators, 70 from the 7 cheapest, and 100 from the 10 cheapest. Inside that pool, Server 1 prefers SMSBower&apos;s own provider-side Gold/ranking statistics when available; otherwise live stock and then lower cost are used as the fallback.
+              How far above the cheapest live operator cost we may pay. 50 means any operator up to 1.5× the cheapest is allowed, and the markup is applied to that 1.5× ceiling, so your margin holds whichever operator fills the order. Operators are tried cheapest first. Server 2 ignores the buffer and prices on the bare cost.
             </p>
           </div>
         )}
@@ -1505,14 +1505,22 @@ export default function PricingRuleForm({
 
                   <p>
                     <span className="text-[var(--muted-foreground)]">
-                      Operators considered:{" "}
+                      Max operator cost (+{Number(preview.effectiveBufferPercent || 0)}% buffer):{" "}
+                    </span>
+                    <strong>
+                      {formatNaira(
+                        preview.maxCostNgn
+                      )}
+                    </strong>
+                  </p>
+
+                  <p>
+                    <span className="text-[var(--muted-foreground)]">
+                      Operators within buffer:{" "}
                     </span>
                     <strong>
                       {preview.eligibleCount || 0}
-                    </strong>{" "}
-                    <span className="text-xs text-[var(--muted-foreground)]">
-                      (cheapest {preview.candidateLimit || Math.max(1, Math.ceil(Number(form.maxPriceBufferPercent || 50) / 10))})
-                    </span>
+                    </strong>
                   </p>
 
                   <p>
@@ -1526,31 +1534,16 @@ export default function PricingRuleForm({
                     </strong>
                   </p>
 
-                  {preview.providerStatsAvailable ? (
-                    <p>
-                      <span className="text-[var(--muted-foreground)]">
-                        SMSBower provider statistics:{" "}
-                      </span>
-                      <strong>
-                        {preview.providerTier
-                          ? String(preview.providerTier).charAt(0).toUpperCase() +
-                            String(preview.providerTier).slice(1)
-                          : "Ranked"}
-                        {preview.providerRank
-                          ? ` · #${preview.providerRank}`
-                          : ""}
-                      </strong>
-                      {Number.isFinite(Number(preview.providerSalesCount)) ? (
-                        <span className="text-xs text-[var(--muted-foreground)]">
-                          {` · ${Number(preview.providerSalesCount).toLocaleString()} provider sales`}
-                        </span>
-                      ) : null}
-                    </p>
-                  ) : (
-                    <p className="text-xs text-[var(--muted-foreground)]">
-                      SMSBower did not expose a provider-side ranking for this country/service, so selection falls back to live stock and then lower cost inside the cheapest operator pool.
-                    </p>
-                  )}
+                  <p>
+                    <span className="text-[var(--muted-foreground)]">
+                      Markup applied to:{" "}
+                    </span>
+                    <strong>
+                      {formatNaira(
+                        preview.pricingBasisNgn
+                      )}
+                    </strong>
+                  </p>
                 </>
               ) : (
                 <p>
@@ -1591,10 +1584,10 @@ export default function PricingRuleForm({
               <p className="pt-1 text-xs text-[var(--muted-foreground)]">
                 {form.pricingStyle ===
                 "cheapest_buffer"
-                  ? preview.providerStatsAvailable
-                    ? `Auto-selected operator ${preview.operator} from the cheapest ${preview.eligibleCount || 1} candidate(s) using SMSBower provider-side ranking.`
-                    : `Auto-selected operator ${preview.operator} from the cheapest ${preview.eligibleCount || 1} candidate(s) using live stock/cost fallback.`
-                  : `Fixed to operator ${preview.operator}.`}
+                  ? `Cheapest operator ${preview.operator} selected. If it sells out, the next cheapest within the buffer is used, then dearer ones up to 99% of the price, at the same price to the user.`
+                  : preview.fixedPoolEmpty
+                    ? `Pool ${preview.fixedOperator} is empty right now, so customers get Cheapest + buffer pricing (${Number(preview.effectiveBufferPercent || 0)}% buffer) from operator ${preview.operator}. Pool ${preview.fixedOperator} takes over again as soon as it has numbers.`
+                    : `Pool ${preview.operator} selected: priced on its own cost + markup, buffer ignored. If it empties, Cheapest + buffer pricing takes over automatically.`}
               </p>
             </div>
           ) : (

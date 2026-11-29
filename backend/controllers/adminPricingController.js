@@ -422,6 +422,43 @@ exports.listRules = async (req, res) => {
   }
 };
 
+/*
+ * Only one active rule per server + country + service. Without this, a
+ * Cheapest rule (operator "any") and a Fixed rule (operator X) could both be
+ * active and whichever was edited last would silently take over.
+ */
+async function deactivateSiblingRules(rule, userId) {
+  if (!rule?.isActive) return 0;
+
+  const result = await PricingRule.updateMany(
+    {
+      _id: { $ne: rule._id },
+      server: rule.server,
+      country: rule.country,
+      service: rule.service,
+      isActive: true,
+    },
+    {
+      $set: {
+        isActive: false,
+        updatedBy: userId || null,
+      },
+    }
+  );
+
+  return Number(result?.modifiedCount || 0);
+}
+
+function savedMessage(base, deactivatedCount) {
+  return deactivatedCount > 0
+    ? `${base}. ${deactivatedCount} older rule${
+        deactivatedCount === 1 ? "" : "s"
+      } for this country/service ${
+        deactivatedCount === 1 ? "was" : "were"
+      } disabled.`
+    : base;
+}
+
 exports.upsertRule = async (req, res) => {
   try {
     const input = pricingService.normalizeRuleInput(req.body);
@@ -450,10 +487,19 @@ exports.upsertRule = async (req, res) => {
       }
     );
 
+    const deactivatedCount = await deactivateSiblingRules(
+      rule,
+      req.user._id
+    );
+
     return res.status(201).json({
       success: true,
       rule: ruleResponse(rule),
-      message: "Pricing rule saved successfully",
+      deactivatedCount,
+      message: savedMessage(
+        "Pricing rule saved successfully",
+        deactivatedCount
+      ),
     });
   } catch (error) {
     if (error?.code === 11000) {
@@ -501,10 +547,19 @@ exports.updateRule = async (req, res) => {
 
     await existing.save();
 
+    const deactivatedCount = await deactivateSiblingRules(
+      existing,
+      req.user._id
+    );
+
     return res.json({
       success: true,
       rule: ruleResponse(existing),
-      message: "Pricing rule updated successfully",
+      deactivatedCount,
+      message: savedMessage(
+        "Pricing rule updated successfully",
+        deactivatedCount
+      ),
     });
   } catch (error) {
     return res.status(error.status || 500).json({
@@ -680,25 +735,43 @@ exports.previewPricing = async (req, res) => {
     let quote;
     let automaticSelection = null;
     let pricingBasisNgn = null;
+    let effectivePricingStyle = draftRule.pricingStyle;
+    let fixedPoolEmpty = false;
+
+    const useBufferSelection = (selection) => {
+      automaticSelection = selection;
+      effectivePricingStyle = "cheapest_buffer";
+      operator = selection.operator;
+      quote = selection.quote;
+      pricingBasisNgn = selection.pricingBasisNgn;
+    };
 
     if (draftRule.pricingStyle === "cheapest_buffer") {
-      automaticSelection = await automaticPricingService.resolveAutomaticQuote({
-        server,
-        country,
-        service,
-        maxPriceBufferPercent: draftRule.maxPriceBufferPercent,
-      });
-
-      operator = automaticSelection.operator;
-      quote = automaticSelection.quote;
-      pricingBasisNgn = automaticSelection.pricingBasisNgn;
+      useBufferSelection(
+        await automaticPricingService.resolveAutomaticQuote({
+          server,
+          country,
+          service,
+          maxPriceBufferPercent: draftRule.maxPriceBufferPercent,
+        })
+      );
     } else {
-      quote = await providerManager.getPrice({
+      /* Show what customers get: the pool, or buffer pricing if it is empty. */
+      const fixedPool = await automaticPricingService.resolveFixedPoolQuote({
         server,
         country,
         service,
         operator,
+        maxPriceBufferPercent: draftRule.maxPriceBufferPercent,
+        maxPoolCostNgn: pricingService.getFixedPriceCostLimitNgn(draftRule),
       });
+
+      if (fixedPool.switchedToBuffer) {
+        fixedPoolEmpty = true;
+        useBufferSelection(fixedPool.selection);
+      } else {
+        quote = fixedPool.quote;
+      }
     }
 
     const pricing = await pricingService.resolveCustomerPricing({
@@ -711,6 +784,7 @@ exports.previewPricing = async (req, res) => {
       providerPrice: quote.price,
       providerCurrency: quote.currency,
       pricingBasisNgn,
+      pricingStyle: effectivePricingStyle,
       draftRule: req.body,
     });
 
@@ -738,10 +812,12 @@ exports.previewPricing = async (req, res) => {
         pricingSource: pricing.pricingSource,
         candidateCount: automaticSelection?.candidateCount || 0,
         eligibleCount: automaticSelection?.eligibleCount || 0,
-        candidateLimit: automaticSelection?.candidateLimit || 0,
-        selectionPercent:
-          automaticSelection?.selectionPercent ??
-          draftRule.maxPriceBufferPercent,
+        maxCostNgn:
+          automaticSelection?.maxCostNgn ?? pricing.providerCostNgn,
+        bufferPercent: pricing.maxPriceBufferPercent,
+        effectiveBufferPercent: pricing.effectiveBufferPercent,
+        fixedPoolEmpty,
+        fixedOperator: draftRule.operator,
         selectionStrategy: automaticSelection?.strategy || "fixed_operator",
         providerTier: automaticSelection?.providerTier ?? null,
         providerRank: automaticSelection?.providerRank ?? null,
