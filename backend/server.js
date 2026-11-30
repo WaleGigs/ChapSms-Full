@@ -94,7 +94,7 @@ async function startServer() {
       },
     );
 
-    app.listen(
+    const server = app.listen(
       PORT,
       HOST,
       () => {
@@ -112,6 +112,39 @@ async function startServer() {
         );
       },
     );
+
+    /*
+     * On a deploy restart, stop taking new requests but let the ones
+     * already running (a purchase, a payment check) finish first.
+     * The proxy holds new requests until the restarted API is up.
+     */
+    let shuttingDown = false;
+
+    const shutdown = (signal) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+
+      console.log(
+        `${signal} received, finishing open requests before exit`,
+      );
+
+      const forceExit = setTimeout(() => {
+        console.warn(
+          "Requests still open after 8s, exiting anyway",
+        );
+        process.exit(0);
+      }, 8000);
+      forceExit.unref();
+
+      server.close(async () => {
+        await mongoose.disconnect().catch(() => null);
+        process.exit(0);
+      });
+      server.closeIdleConnections();
+    };
+
+    process.on("SIGINT", () => shutdown("SIGINT"));
+    process.on("SIGTERM", () => shutdown("SIGTERM"));
   } catch (error) {
     console.error(
       "❌ Startup Error:",
