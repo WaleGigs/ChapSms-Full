@@ -10,6 +10,7 @@ import {
 
 import DashboardSidebar from "@/components/dashboard/DashboardSidebar";
 import DashboardTopbar from "@/components/dashboard/DashboardTopbar";
+import InstallAppBanner from "@/components/pwa/InstallAppBanner";
 
 export default function DashboardShell({
   children,
@@ -92,6 +93,7 @@ export default function DashboardShell({
             }}
           >
             <div className="min-w-0 max-w-full">
+              <InstallAppBanner />
               {children}
             </div>
           </div>

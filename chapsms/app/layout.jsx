@@ -7,10 +7,21 @@ import { Toaster } from "react-hot-toast";
 import TikTokPixel from "@/components/analytics/TikTokPixel";
 import SnapPixel, { SnapPageViews } from "@/components/analytics/SnapPixel";
 import AcquisitionCapture from "@/components/analytics/AcquisitionCapture";
+import PwaSetup from "@/components/pwa/PwaSetup";
 
 export const metadata = {
   title: "ChapsSmS",
   description: "Virtual numbers for SMS OTP verification",
+  applicationName: "ChapsSmS",
+  appleWebApp: {
+    capable: true,
+    title: "ChapsSmS",
+    statusBarStyle: "default",
+  },
+};
+
+export const viewport = {
+  themeColor: "#ffffff",
 };
 
 export default function RootLayout({ children }) {
@@ -25,6 +36,7 @@ export default function RootLayout({ children }) {
           <AcquisitionCapture />
           <SnapPageViews />
         </Suspense>
+        <PwaSetup />
         <ThemeProvider>
           <AuthProvider>
             {children}
