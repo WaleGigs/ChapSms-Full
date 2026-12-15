@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import {
-  CalendarDays, ChevronLeft, ChevronRight, CreditCard, MessageSquare, RefreshCw,
+  CalendarDays, ChevronLeft, ChevronRight, CreditCard, Gift, MessageSquare, RefreshCw,
   Server, ShoppingCart, TrendingUp, UserPlus, Wallet, X,
 } from "lucide-react";
 import { api } from "@/lib/api";
@@ -321,6 +321,7 @@ export default function AdminDailyChanges() {
           <div className="grid grid-cols-2 gap-2.5 sm:gap-4 lg:grid-cols-4">
             {card("New users", day.newUsers, prev?.newUsers, { icon: UserPlus, tone: "sky" })}
             {card("Deposits", day.balance.deposits, prev?.balance.deposits, { money: true, icon: CreditCard, tone: "emerald" })}
+            {card("Bonus paid", day.balance.bonus, prev?.balance.bonus, { money: true, invert: true, icon: Gift, tone: "red" })}
             {card("Spent by users", day.balance.spent, prev?.balance.spent, { money: true, icon: ShoppingCart, tone: "amber" })}
             {card("Users' balance change", day.balance.net, prev?.balance.net, { money: true, signed: true, icon: Wallet, tone: "amber" })}
             {card("Users' closing balance", day.balance.closing, prev?.balance.closing, { money: true, icon: Wallet, tone: "amber" })}
@@ -351,6 +352,7 @@ export default function AdminDailyChanges() {
                     <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs tabular-nums">
                       <div><dt className="text-[var(--muted-foreground)]">New users</dt><dd className="mt-0.5 text-[var(--foreground)]">{r.newUsers.toLocaleString()}</dd></div>
                       <div><dt className="text-[var(--muted-foreground)]">Deposits</dt><dd className="mt-0.5 text-[var(--foreground)]">{formatNGN(r.balance.deposits)}</dd></div>
+                      <div><dt className="text-[var(--muted-foreground)]">Bonus</dt><dd className="mt-0.5 text-[var(--foreground)]">{formatNGN(r.balance.bonus)}</dd></div>
                       <div><dt className="text-[var(--muted-foreground)]">Orders</dt><dd className="mt-0.5 text-[var(--foreground)]">{sum(r, "orders").toLocaleString()}</dd></div>
                       <div><dt className="text-[var(--muted-foreground)]">Received OTPs</dt><dd className="mt-0.5 text-[var(--foreground)]">{r.numbers.received.toLocaleString()}</dd></div>
                       <div><dt className="text-[var(--muted-foreground)]">Revenue</dt><dd className="mt-0.5 text-[var(--foreground)]">{formatNGN(sum(r, "revenue"))}</dd></div>
@@ -369,6 +371,7 @@ export default function AdminDailyChanges() {
                     <th className="px-3 py-2.5 text-left font-semibold">Day</th>
                     <th className={th}>New users</th>
                     <th className={th}>Deposits</th>
+                    <th className={th}>Bonus</th>
                     <th className={th}>Orders</th>
                     <th className={th}>Received OTPs</th>
                     <th className={th}>Revenue</th>
@@ -387,6 +390,7 @@ export default function AdminDailyChanges() {
                       <td className="whitespace-nowrap px-3 py-2.5 font-semibold text-[var(--foreground)]">{trendDayLabel(r.date)}</td>
                       <td className={td}>{r.newUsers.toLocaleString()}</td>
                       <td className={td}>{formatNGN(r.balance.deposits)}</td>
+                      <td className={td}>{formatNGN(r.balance.bonus)}</td>
                       <td className={td}>{sum(r, "orders").toLocaleString()}</td>
                       <td className={td}>{r.numbers.received.toLocaleString()}</td>
                       <td className={td}>{formatNGN(sum(r, "revenue"))}</td>

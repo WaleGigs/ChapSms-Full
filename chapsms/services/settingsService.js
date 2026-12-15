@@ -48,6 +48,22 @@ export const settingsService = {
     });
   },
 
+  getDepositBonus() {
+    return api("/admin/settings/deposit-bonus");
+  },
+
+  // changes: { enabled } and/or { pct }
+  async updateDepositBonus(changes) {
+    const response = await api("/admin/settings/deposit-bonus", {
+      method: "PUT",
+      body: JSON.stringify(changes),
+    });
+
+    publicCache.expiresAt = 0;
+
+    return response;
+  },
+
   async updateAdminSettings(settings) {
     const response = await api("/admin/settings", {
       method: "PUT",

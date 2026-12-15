@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Bell,
   Clock3,
+  Gift,
   Landmark,
   Mail,
   RefreshCcw,
@@ -450,8 +451,127 @@ export default function AdminSettingsPage() {
         </div>
       </form>
 
+      <DepositBonusCard />
+
       <PaymentGatewayCard />
     </div>
+  );
+}
+
+/*
+ * Extra % credited on every deposit. The switch saves on click; the % has its
+ * own Save and never turns the bonus on by itself.
+ */
+function DepositBonusCard() {
+  const [bonus, setBonus] = useState(null);
+  const [pct, setPct] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    settingsService
+      .getDepositBonus()
+      .then((response) => {
+        setBonus(response?.bonus || null);
+        setPct(String(response?.bonus?.pct ?? ""));
+      })
+      .catch((error) => {
+        toast.error(error?.message || "Unable to load the deposit bonus");
+      });
+  }, []);
+
+  async function save(changes, successMessage) {
+    if (saving) return;
+
+    try {
+      setSaving(true);
+      const response = await settingsService.updateDepositBonus(changes);
+      setBonus(response.bonus);
+      if (changes.pct !== undefined) setPct(String(response.bonus.pct));
+      toast.success(successMessage(response.bonus));
+    } catch (error) {
+      toast.error(error?.message || "Unable to save the deposit bonus");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function handleSwitch(enabled) {
+    save({ enabled }, (next) =>
+      enabled
+        ? `Bonus is on. Every deposit now gets ${next.pct}% extra.`
+        : "Bonus is off. Customers no longer see or receive it."
+    );
+  }
+
+  function handleSavePct(event) {
+    event.preventDefault();
+    const value = Number(pct);
+
+    if (!pct.trim() || !Number.isFinite(value) || value <= 0 || value > 100) {
+      toast.error("Enter a bonus above 0 and up to 100%");
+      return;
+    }
+
+    save({ pct: value }, (next) =>
+      next.enabled
+        ? `Bonus is now ${next.pct}%`
+        : `Saved at ${next.pct}%. The bonus is still off.`
+    );
+  }
+
+  return (
+    <Card className="mt-6 rounded-3xl p-5 sm:p-6">
+      <div className="mb-5 flex items-start gap-3">
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-blue-100 text-blue-700 dark:bg-blue-950 dark:text-blue-300">
+          <Gift size={21} />
+        </span>
+
+        <div className="min-w-0">
+          <h2 className="text-xl font-black text-[var(--foreground)]">
+            Deposit bonus
+          </h2>
+          <p className="mt-1 text-sm leading-6 text-[var(--muted-foreground)]">
+            Extra money added to the customer&apos;s wallet on every deposit.
+          </p>
+        </div>
+      </div>
+
+      <div className={`grid gap-4 lg:grid-cols-2 ${bonus ? "" : "pointer-events-none opacity-50"}`}>
+        <Toggle
+          checked={Boolean(bonus?.enabled)}
+          onChange={handleSwitch}
+          label={bonus?.enabled ? "Bonus is on" : "Bonus is off"}
+          description="Off stops the bonus and removes the popup and every mention of it from the customer's side."
+          icon={Gift}
+        />
+
+        <form onSubmit={handleSavePct} className="rounded-2xl border border-[var(--border)] bg-[var(--background)] p-4">
+          <label htmlFor="depositBonusPct" className="block text-sm font-semibold text-[var(--foreground)]">
+            Bonus (%)
+          </label>
+          <div className="mt-2 flex gap-3">
+            <input
+              id="depositBonusPct"
+              type="number"
+              min="0.01"
+              max="100"
+              step="0.01"
+              value={pct}
+              onChange={(event) => setPct(event.target.value)}
+              className="h-12 w-full min-w-0 rounded-xl border border-[var(--border)] bg-[var(--card)] px-4 text-sm text-[var(--foreground)] outline-none transition focus:border-blue-600 focus:ring-4 focus:ring-blue-600/10"
+            />
+            <Button
+              type="submit"
+              disabled={saving || !bonus || Number(pct) === bonus.pct}
+              className="shrink-0"
+            >
+              <Save size={17} />
+              Save
+            </Button>
+          </div>
+        </form>
+      </div>
+    </Card>
   );
 }
 

@@ -22,6 +22,7 @@ import { useOrders } from "@/hooks/useOrders";
 import { catalogService } from "@/services/catalogService";
 import { socialService } from "@/services/socialService";
 import { api } from "@/lib/api";
+import { formatBonusNaira, formatPct } from "@/hooks/useDepositBonus";
 
 const COMMON_SERVICE_NAMES = {
   wa: "WhatsApp",
@@ -295,6 +296,7 @@ function normalizeWalletTransaction(transaction, index) {
     status: String(transaction?.status || "completed").trim().toLowerCase(),
     date,
     amount: Number(transaction?.amount || 0),
+    bonus: Number(transaction?.bonusAmount || 0),
   };
 }
 
@@ -607,7 +609,12 @@ export default function TransactionsPage() {
                     <p className="mt-1 break-all text-[11px] text-[var(--muted-foreground)]">{row.id}</p>
                   </div>
                   <div className="text-right">
-                    <p className="font-black">{["purchase", "withdraw"].includes(row.rawType) ? "-" : ["deposit", "refund"].includes(row.rawType) ? "+" : ""}{formatNaira(row.amount)}</p>
+                    <p className="font-black">{["purchase", "withdraw"].includes(row.rawType) ? "-" : ["deposit", "refund"].includes(row.rawType) ? "+" : ""}{formatNaira(row.amount + row.bonus)}</p>
+                    {row.bonus > 0 ? (
+                      <p className="mt-1 text-[11px] font-semibold tabular-nums text-[var(--muted-foreground)]">
+                        {formatBonusNaira(row.amount)} + <span className="text-[var(--success)]">{formatBonusNaira(row.bonus)} bonus ({formatPct(row.bonusPct)}%)</span>
+                      </p>
+                    ) : null}
                     <span className={`mt-2 inline-flex rounded-full px-2.5 py-1 text-[11px] font-black capitalize ring-1 ${statusClasses(row.status)}`}>{row.status}</span>
                   </div>
                 </div>

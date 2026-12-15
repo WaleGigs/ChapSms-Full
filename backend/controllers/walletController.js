@@ -1,4 +1,5 @@
 const Wallet = require("../models/Wallet");
+const { quoteBonus } = require("../services/depositBonusService");
 
 const FLUTTERWAVE_VERIFY_URL =
   "https://api.flutterwave.com/v3/transactions";
@@ -205,11 +206,17 @@ exports.verifyFlutterwavePayment = async (req, res) => {
       });
     }
 
-    wallet.balance += verifiedAmount;
+    const { bonusAmount, bonusPct } =
+      await quoteBonus(verifiedAmount);
+
+    wallet.balance +=
+      verifiedAmount + bonusAmount;
 
     wallet.transactions.unshift({
       type: "deposit",
       amount: verifiedAmount,
+      bonusAmount,
+      bonusPct,
       description:
         "Wallet funding via Flutterwave",
       status: "completed",

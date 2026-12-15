@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const Payment = require("../models/Payment");
 const Wallet = require("../models/Wallet");
 const platformSettings = require("../services/platformSettingsService");
+const { quoteBonus } = require("../services/depositBonusService");
 const { reportDepositPurchase } = require("../services/tiktokEventsService");
 
 const FLW_BASE_URL =
@@ -683,6 +684,14 @@ async function creditVerifiedPayment({
     );
   }
 
+  const {
+    bonusAmount,
+    bonusPct,
+  } =
+    await quoteBonus(
+      payment.amount,
+    );
+
   /*
    * Atomic idempotent credit.
    * Two webhook/callback requests racing together cannot both match after
@@ -704,7 +713,7 @@ async function creditVerifiedPayment({
           [balanceField]:
             Number(
               payment.amount,
-            ),
+            ) + bonusAmount,
         },
 
         $push: {
@@ -718,6 +727,10 @@ async function creditVerifiedPayment({
                   Number(
                     payment.amount,
                   ),
+
+                bonusAmount,
+
+                bonusPct,
 
                 environment:
                   paymentEnvironment,
@@ -1266,14 +1279,32 @@ exports.verifyPayment =
           result.balanceField,
         );
 
+      const bonusAmount =
+        Number(
+          (
+            result.wallet
+              ?.transactions || []
+          ).find(
+            (item) =>
+              item.reference ===
+              result.payment.txRef,
+          )?.bonusAmount || 0,
+        );
+
       return res
         .status(200)
         .json({
           success: true,
 
+          bonusAmount,
+
           message:
             result.alreadyCredited
               ? "Payment already credited"
+              : bonusAmount > 0
+                ? `Wallet funded successfully, including a ₦${bonusAmount.toLocaleString(
+                    "en-NG",
+                  )} bonus`
               : result.paymentEnvironment ===
                   "live"
                 ? "Wallet funded successfully"

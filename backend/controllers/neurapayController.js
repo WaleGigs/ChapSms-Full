@@ -24,6 +24,10 @@ const {
   getActiveGateway,
 } = require("../services/paymentGatewayService");
 
+const {
+  quoteBonus,
+} = require("../services/depositBonusService");
+
 function requireEnvironment(
   name
 ) {
@@ -628,6 +632,14 @@ async function verifyAndCredit({
     account.user
   );
 
+  const {
+    bonusAmount,
+    bonusPct,
+  } =
+    await quoteBonus(
+      creditedAmount
+    );
+
   /*
    * IDEMPOTENCY:
    * The transaction reference must not already exist inside the user's
@@ -651,7 +663,8 @@ async function verifyAndCredit({
         {
           $inc: {
             balance:
-              creditedAmount,
+              creditedAmount +
+              bonusAmount,
           },
 
           $push: {
@@ -661,6 +674,10 @@ async function verifyAndCredit({
 
               amount:
                 creditedAmount,
+
+              bonusAmount,
+
+              bonusPct,
 
               environment:
                 "live",

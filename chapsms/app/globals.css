@@ -602,3 +602,44 @@ pre {
   }
 }
 
+
+/* Deposit bonus popup: pops in and floats above the page. */
+.bonus-pop {
+  filter: drop-shadow(0 18px 28px rgb(2 6 23 / 0.4));
+  animation: bonus-pop-in 320ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bonus-backdrop {
+  animation: bonus-fade-in 200ms ease-out;
+}
+
+.bonus-gift {
+  animation: bonus-gift-float 2.8s ease-in-out infinite;
+}
+
+@keyframes bonus-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.94);
+  }
+}
+
+@keyframes bonus-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes bonus-gift-float {
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bonus-pop,
+  .bonus-backdrop,
+  .bonus-gift {
+    animation: none;
+  }
+}

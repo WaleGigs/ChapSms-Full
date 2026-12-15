@@ -97,7 +97,7 @@ async function buildDailyChanges(date, days, today) {
     socials: { orders: 0, completed: 0, revenue: 0, cost: 0, profit: 0 },
     newUsers: 0,
     usersTotal: 0,
-    balance: { deposits: 0, totalDeposits: 0, spent: 0, net: 0, closing: null },
+    balance: { deposits: 0, bonus: 0, totalDeposits: 0, spent: 0, net: 0, closing: null },
     providers: Object.fromEntries(PROVIDERS.map((provider) => [provider, null])),
   }));
   const byDay = new Map(rows.map((row) => [row.date, row]));
@@ -120,6 +120,7 @@ async function buildDailyChanges(date, days, today) {
       { $group: {
         _id: { date: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: '+01:00' } }, type: '$type' },
         total: { $sum: '$amount' },
+        bonus: { $sum: { $ifNull: ['$bonusAmount', 0] } },
       } },
     ]),
     Wallet.aggregate([
@@ -158,14 +159,18 @@ async function buildDailyChanges(date, days, today) {
     if (spentSocial(order)) row.balance.spent += money(order.sellingPrice);
   }
 
-  // net = what users' balances moved by that day: deposits and refunds in,
-  // purchases and withdrawals out.
+  // net = what users' balances moved by that day: deposits (with their bonus)
+  // and refunds in, purchases and withdrawals out.
   const netByDay = new Map();
-  for (const { _id: { date: key, type }, total } of movements) {
+  for (const { _id: { date: key, type }, total, bonus } of movements) {
     const value = money(total);
-    netByDay.set(key, (netByDay.get(key) || 0) + { deposit: 1, refund: 1, purchase: -1, withdraw: -1 }[type] * value);
+    const bonusValue = type === 'deposit' ? money(bonus) : 0;
+    netByDay.set(key, (netByDay.get(key) || 0) + { deposit: 1, refund: 1, purchase: -1, withdraw: -1 }[type] * value + bonusValue);
     const row = byDay.get(key);
-    if (row && type === 'deposit') row.balance.deposits += value;
+    if (row && type === 'deposit') {
+      row.balance.deposits += value;
+      row.balance.bonus += bonusValue;
+    }
   }
 
   // Running totals at the end of each day.

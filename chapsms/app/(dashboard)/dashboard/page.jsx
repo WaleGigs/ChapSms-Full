@@ -189,7 +189,7 @@ export default function DashboardPage() {
               Buy Account & VPNs
             </p>
             <p className="mt-1 text-[11px] leading-4 text-[var(--muted-foreground)] sm:text-sm sm:leading-5">
-              Social media accounts, VPNs & digital tools<br />Instant delivery
+              Social media accounts, VPNs & digital tools
             </p>
           </Link>
         </div>

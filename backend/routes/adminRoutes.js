@@ -152,7 +152,8 @@ function sanitizeOrders(orders) {
 
 
 
-function depositedTotalExpression(transactionsPath) {
+/* Sums one field of a wallet's real, completed, live gateway deposits. */
+function depositedTotalExpression(transactionsPath, field = "amount") {
 
   return {
 
@@ -366,7 +367,7 @@ function depositedTotalExpression(transactionsPath) {
 
                 $convert: {
 
-                  input: "$$transaction.amount",
+                  input: `$$transaction.${field}`,
 
                   to: "double",
 
@@ -428,6 +429,8 @@ async function getUserFinancialSummaries(userIds = []) {
 
         totalDeposited: depositedTotalExpression("$transactions"),
 
+        totalBonus: depositedTotalExpression("$transactions", "bonusAmount"),
+
       },
 
     },
@@ -451,6 +454,10 @@ async function getUserFinancialSummaries(userIds = []) {
         totalDeposited:
 
           Number(row.totalDeposited || 0),
+
+        totalBonus:
+
+          Number(row.totalBonus || 0),
 
       },
 
@@ -698,6 +705,7 @@ router.get("/users", async (req, res) => {
       const summary = financialSummaries.get(String(user._id)) || {
         currentBalance: 0,
         totalDeposited: 0,
+        totalBonus: 0,
       };
       return {
         ...user,
@@ -705,6 +713,7 @@ router.get("/users", async (req, res) => {
         walletBalance: summary.currentBalance,
         currentBalance: summary.currentBalance,
         totalDeposited: summary.totalDeposited,
+        totalBonus: summary.totalBonus,
       };
     });
     res.status(200).json({

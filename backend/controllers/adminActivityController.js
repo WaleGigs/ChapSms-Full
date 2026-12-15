@@ -56,6 +56,8 @@ function walletStream(userMatch, types, windowSize) {
       at: { $ifNull: ['$transactions.createdAt', '$createdAt'] },
       status: '$transactions.status',
       amount: '$transactions.amount',
+      bonusAmount: { $ifNull: ['$transactions.bonusAmount', 0] },
+      bonusPct: { $ifNull: ['$transactions.bonusPct', 0] },
       label: '$transactions.description',
       ref: '$transactions.reference',
       provider: '$transactions.paymentGateway',

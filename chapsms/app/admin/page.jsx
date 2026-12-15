@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import {
-  CircleDollarSign, CreditCard, MessageSquareText, PackageCheck,
+  CircleDollarSign, CreditCard, Gift, MessageSquareText, PackageCheck, Percent,
   ReceiptText, Server, TrendingUp, Users, WalletCards,
 } from "lucide-react";
 
@@ -91,6 +91,9 @@ export default function AdminOverviewPage() {
   const loggsplug = findSocialBalance(socials, "loggsplug");
   const sameeha = findSocialBalance(socials, "sameeha");
 
+  const bonus = numbers?.depositBonus || null;
+  const bonusNaira = (value) => (bonus ? formatNaira(value) : "—");
+
   return (
     <div className="space-y-7">
       <ProviderBalanceRecorder numbers={numbers} socials={socials} />
@@ -114,6 +117,17 @@ export default function AdminOverviewPage() {
         <AdminSummaryCard label="Account & VPN cost" value={formatNaira(socialCost)} delta={formatDeltaNaira(todaySocialCost)} icon={CreditCard} loading={loading} />
         <AdminSummaryCard label="Account & VPN orders" value={formatCount(socials?.totalOrders)} delta={formatDeltaCount(todaySocialOrders)} icon={PackageCheck} loading={loading} />
       </Section>
+      <div>
+        <Section title="Deposit bonus">
+          <AdminSummaryCard label="Bonuses paid" value={bonusNaira(bonus?.totalBonus)} delta={bonus ? formatDeltaNaira(bonus.todayBonus) : ""} icon={Gift} loading={loading} />
+          <AdminSummaryCard label="Bonus deposits" value={bonusNaira(bonus?.bonusedDeposits)} delta={bonus ? formatDeltaNaira(bonus.todayBonusedDeposits) : ""} icon={CreditCard} loading={loading} />
+          <AdminSummaryCard label="Unspent bonus" value={bonusNaira(bonus?.unspent)} icon={WalletCards} loading={loading} />
+          <AdminSummaryCard label="Bonus rate" value={!bonus ? "—" : bonus.enabled ? `${bonus.pct}%` : "Off"} icon={Percent} loading={loading} />
+        </Section>
+        <p className="mt-3 text-xs leading-5 text-[var(--muted-foreground)]">
+          Bonus deposits are the real money behind those bonuses. Unspent bonus is bonus money still in users&apos; wallets, the most you&apos;d still owe if you switched the bonus off.
+        </p>
+      </div>
       <Section title="Platform">
         <AdminSummaryCard label="Users" value={formatCount(numbers?.totalUsers)} delta={formatDeltaCount(numbers?.todayUsers)} icon={Users} loading={loading} />
         <AdminSummaryCard label="Users' balance" value={formatNaira(numbers?.usersBalance)} delta={formatDeltaNaira(numbers?.todayUsersBalanceDelta)} icon={WalletCards} loading={loading} />

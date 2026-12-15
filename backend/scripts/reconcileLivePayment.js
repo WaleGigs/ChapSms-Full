@@ -125,7 +125,10 @@ async function run() {
     return;
   }
 
-  if (Number(wallet.testBalance || 0) < expectedAmount) {
+  // Any deposit bonus was credited beside the payment, so it moves with it.
+  const creditedAmount = expectedAmount + Number(deposit.bonusAmount || 0);
+
+  if (Number(wallet.testBalance || 0) < creditedAmount) {
     throw new Error(
       "testBalance is below the payment amount. No balance was changed.",
     );
@@ -138,13 +141,13 @@ async function run() {
       const updatedWallet = await Wallet.findOneAndUpdate(
         {
           user: payment.user,
-          testBalance: { $gte: expectedAmount },
+          testBalance: { $gte: creditedAmount },
           "transactions.reference": txRef,
         },
         {
           $inc: {
-            testBalance: -expectedAmount,
-            balance: expectedAmount,
+            testBalance: -creditedAmount,
+            balance: creditedAmount,
           },
           $set: {
             "transactions.$.environment": "live",

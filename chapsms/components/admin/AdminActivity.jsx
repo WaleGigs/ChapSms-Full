@@ -146,6 +146,7 @@ function ActivityRow({ row, onUser }) {
   ].filter(Boolean);
   const reason = row.reason ? (FAIL_REASONS[row.reason] || row.reason.replace(/_/g, " ")) : null;
   const fp = row.firstPurchase;
+  const bonus = row.category === "deposit" ? Number(row.bonusAmount || 0) : 0;
   const showFirst = row.category === "deposit" && row.status === "completed" && fp !== undefined;
   const who = (
     <>
@@ -178,6 +179,9 @@ function ActivityRow({ row, onUser }) {
           </div>
           <div className="shrink-0 text-right">
             <div className={`text-[15px] font-bold tabular-nums ${amountTone}`}>{amountText}</div>
+            {bonus > 0 && (
+              <div className="mt-0.5 text-[11px] font-semibold tabular-nums text-blue-500">+{money(bonus)} bonus ({row.bonusPct}%)</div>
+            )}
             <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-semibold ${PILL_TONES[pill.tone]}`}>{pill.text}</span>
           </div>
         </div>

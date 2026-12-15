@@ -50,6 +50,22 @@ const transactionSchema =
         min: 0,
       },
 
+      /*
+       * Deposit bonus credited on top of `amount`, and the % it was paid at.
+       * `amount` is always the real money received.
+       */
+      bonusAmount: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+
+      bonusPct: {
+        type: Number,
+        default: 0,
+        min: 0,
+      },
+
       environment: {
         type: String,
         enum:

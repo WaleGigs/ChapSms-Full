@@ -5,6 +5,7 @@ const PocketFiTransaction = require("../models/PocketFiTransaction");
 const { ensureWallet } = require("./neurapayController");
 const pocketfi = require("../services/pocketfiService");
 const { getActiveGateway } = require("../services/paymentGatewayService");
+const { quoteBonus } = require("../services/depositBonusService");
 const { reportDepositPurchase } = require("../services/tiktokEventsService");
 
 function normalizeEmail(value) {
@@ -56,6 +57,8 @@ async function findAccountForWebhook(accountNumber) {
 async function creditTransfer({ account, reference, amount, fee, settlementAmount, description }) {
   await ensureWallet(account.user);
 
+  const { bonusAmount, bonusPct } = await quoteBonus(amount);
+
   /*
    * IDEMPOTENCY: MongoDB evaluates this filter and the $inc/$push atomically,
    * so PocketFi's retries and duplicate deliveries cannot both match.
@@ -66,11 +69,13 @@ async function creditTransfer({ account, reference, amount, fee, settlementAmoun
       "transactions.reference": { $ne: reference },
     },
     {
-      $inc: { balance: amount },
+      $inc: { balance: amount + bonusAmount },
       $push: {
         transactions: {
           type: "deposit",
           amount,
+          bonusAmount,
+          bonusPct,
           environment: "live",
           balanceField: "balance",
           description: `PocketFi wallet funding: ₦${amount.toLocaleString("en-NG")}`,

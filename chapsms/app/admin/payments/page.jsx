@@ -471,6 +471,18 @@ function signedPaymentAmount(payment) {
 
 
 
+/* The deposit bonus credited on top of this payment, if any. */
+function BonusLine({ payment }) {
+  const bonus = Number(payment?.bonusAmount || 0);
+  if (!(bonus > 0)) return null;
+
+  return (
+    <span className="mt-1 block whitespace-nowrap text-xs font-bold text-blue-600 dark:text-blue-300">
+      +{money(bonus)} bonus ({payment.bonusPct}%)
+    </span>
+  );
+}
+
 function amountClass(payment) {
 
   const direction =
@@ -1120,6 +1132,8 @@ export default function AdminPaymentsPage() {
 
                             )}
 
+                            <BonusLine payment={payment} />
+
                           </p>
 
                         </div>
@@ -1383,6 +1397,8 @@ export default function AdminPaymentsPage() {
                             payment
 
                           )}
+
+                          <BonusLine payment={payment} />
 
                         </td>
 

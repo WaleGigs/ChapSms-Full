@@ -13,6 +13,7 @@ const pricingService = require(
 const automaticPricingService = require(
   "../services/automaticPricingService"
 );
+const { getBonusStats } = require("../services/depositBonusService");
 
 function parseBoolean(value, fallback = undefined) {
   if (value === undefined) {
@@ -887,6 +888,7 @@ exports.getDashboardSummary = async (req, res) => {
       walletBalanceResults,
       walletDeltaResults,
       providerBalanceResults,
+      depositBonus,
     ] = await Promise.all([
       Order.aggregate([
         {
@@ -1208,7 +1210,12 @@ exports.getDashboardSummary = async (req, res) => {
                           { $eq: ["$transactions.status", "completed"] },
                         ],
                       },
-                      then: { $ifNull: ["$transactions.amount", 0] },
+                      then: {
+                        $add: [
+                          { $ifNull: ["$transactions.amount", 0] },
+                          { $ifNull: ["$transactions.bonusAmount", 0] },
+                        ],
+                      },
                     },
                     {
                       case: { $eq: ["$transactions.type", "refund"] },
@@ -1252,6 +1259,18 @@ exports.getDashboardSummary = async (req, res) => {
 
           return [];
         }),
+
+      // A failure here blanks the bonus cards, not the whole dashboard.
+      getBonusStats({ todayStart }).catch(
+        (error) => {
+          console.error(
+            "Unable to load deposit bonus stats:",
+            error
+          );
+
+          return null;
+        }
+      ),
     ]);
 
     const result =
@@ -1574,6 +1593,8 @@ exports.getDashboardSummary = async (req, res) => {
         usersBalance,
 
         todayUsersBalanceDelta,
+
+        depositBonus,
 
         /*
          * SMS provider balances.
@@ -1909,6 +1930,12 @@ exports.getPayments = async (req, res) => {
 
           type: "$transactions.type",
           amount: "$transactions.amount",
+          bonusAmount: {
+            $ifNull: ["$transactions.bonusAmount", 0],
+          },
+          bonusPct: {
+            $ifNull: ["$transactions.bonusPct", 0],
+          },
           status: "$transactions.status",
           reference: "$transactions.reference",
           transactionId: "$transactions.transactionId",

@@ -8,6 +8,7 @@ import { trackCompleteRegistration } from "@/lib/tiktokEvents";
 const AuthContext = createContext(null);
 const TOKEN_KEYS = ["chapsms-token", "chapsms_token", "authToken", "token"];
 export const LOGIN_ANNOUNCEMENT_KEY = "chapsms:show-login-announcement";
+export const BONUS_POPUP_KEY = "chapsms:show-bonus-popup";
 
 function getStoredToken() {
   if (typeof window === "undefined") return "";
@@ -47,8 +48,15 @@ function queueLoginAnnouncement(user) {
   } catch { /* Storage failure must not block login. */ }
 }
 
+// Read by DepositBonusModal, so the offer follows every login and signup.
+function queueBonusPopup() {
+  if (typeof window === "undefined") return;
+  try { window.sessionStorage.setItem(BONUS_POPUP_KEY, "1"); } catch {}
+}
+
 function clearLoginAnnouncement() {
   if (typeof window === "undefined") return;
+  try { window.sessionStorage.removeItem(BONUS_POPUP_KEY); } catch {}
   try { window.sessionStorage.removeItem(LOGIN_ANNOUNCEMENT_KEY); } catch {}
 }
 
@@ -106,6 +114,7 @@ export function AuthProvider({ children }) {
     setUser(response?.user || null);
     setAuthLoading(false);
     queueLoginAnnouncement(response?.user);
+    queueBonusPopup();
     notifyAuthChanged();
     return response;
   }, []);

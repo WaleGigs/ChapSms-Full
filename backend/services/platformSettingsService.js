@@ -1,5 +1,7 @@
 const mongoose = require("mongoose");
 
+const { getPublicBonusPct } = require("./depositBonusService");
+
 /*
  * Platform-wide admin settings live in the shared app_settings collection
  * (the same one pricingService uses) as a single document.
@@ -237,6 +239,8 @@ async function getPublicSettings() {
     emailVerificationRequired: settings.emailVerificationRequired,
     maintenanceMode: settings.maintenanceMode,
     orderNotificationsEnabled: settings.orderNotificationsEnabled,
+    // 0 while the deposit bonus is off, so nothing advertises it.
+    depositBonusPct: await getPublicBonusPct(),
   };
 }
 

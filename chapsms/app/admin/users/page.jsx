@@ -777,6 +777,14 @@ export default function AdminUsersPage() {
 
                     <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-slate-400">
 
+                      Total bonus
+
+                    </th>
+
+
+
+                    <th className="px-6 py-4 text-xs font-bold uppercase tracking-wider text-slate-400">
+
                       Joined
 
                     </th>
@@ -948,6 +956,18 @@ export default function AdminUsersPage() {
                           <p className="mt-1 whitespace-nowrap text-[11px] font-semibold text-slate-400">
 
                             Real deposits
+
+                          </p>
+
+                        </td>
+
+
+
+                        <td className="px-6 py-4">
+
+                          <p className={`whitespace-nowrap text-sm font-black ${Number(user.totalBonus) > 0 ? "text-blue-600" : "text-slate-400"}`}>
+
+                            {formatNaira(user.totalBonus)}
 
                           </p>
 
@@ -1344,6 +1364,16 @@ export default function AdminUsersPage() {
                           {formatNaira(user.totalDeposited)}
 
                         </p>
+
+                        {Number(user.totalBonus) > 0 && (
+
+                          <p className="mt-0.5 truncate text-xs font-bold text-blue-600">
+
+                            +{formatNaira(user.totalBonus)} bonus
+
+                          </p>
+
+                        )}
 
                       </div>
 

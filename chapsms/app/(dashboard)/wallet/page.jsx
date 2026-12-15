@@ -14,6 +14,7 @@ import {
 
 import Button from "@/components/ui/Button";
 import { useWallet } from "@/hooks/useWallet";
+import { bonusFor, formatBonusNaira, formatPct, useDepositBonusPct } from "@/hooks/useDepositBonus";
 import { api } from "@/lib/api";
 import { neurapayService } from "@/services/neurapayService";
 import { pocketfiService } from "@/services/pocketfiService";
@@ -89,6 +90,32 @@ function AccountValue({ label, value, copyable = false, onCopy }) {
   );
 }
 
+/* The deposit bonus as a ticket: the offer on the stub, what it pays beside it. */
+function BonusTicket({ pct, amount, bonus }) {
+  return (
+    <div className="mx-auto mt-6 flex max-w-xl overflow-hidden rounded-2xl border border-blue-500/30 bg-blue-500/5 text-left">
+      <div className="flex shrink-0 items-center gap-2.5 bg-blue-600 px-4 py-4 text-white sm:px-5">
+        <span className="text-[32px] leading-none" aria-hidden="true">🎁</span>
+        <span className="text-2xl font-black tabular-nums tracking-tight">+{formatPct(pct)}%</span>
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col justify-center border-l-2 border-dashed border-[var(--card)] px-4 py-3">
+        {bonus > 0 ? (
+          <>
+            <p className="text-sm font-black text-[var(--foreground)]">
+              You get <span className="tabular-nums">{formatBonusNaira(amount + bonus)}</span>
+            </p>
+            <p className="mt-0.5 text-xs font-semibold text-[var(--success)]">
+              Includes <span className="tabular-nums">{formatBonusNaira(bonus)}</span> bonus
+            </p>
+          </>
+        ) : (
+          <p className="text-sm font-black text-[var(--foreground)]">Bonus on every deposit</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const FALLBACK_GATEWAY = { id: "neurapay", label: "NeuraPay" };
 
 export default function WalletPage() {
@@ -129,10 +156,20 @@ export default function WalletPage() {
       if (observedDepositsRef.current.has(ref)) continue;
       trackSnapPurchase(tx);
       trackTikTokPurchaseOnce(tx, ref);
+      const bonus = Number(tx.bonusAmount || 0);
+      if (bonus > 0) {
+        toast.success(
+          `${formatBonusNaira(Number(tx.amount) + bonus)} added to your wallet (includes ${formatBonusNaira(bonus)} bonus, ${formatPct(tx.bonusPct)}%)`,
+          { id: `deposit-${ref}`, duration: 7000 },
+        );
+      }
     }
     observedDepositsRef.current = refs;
   }, [wallet?.transactions]);
   const numericAmount = useMemo(() => Number(amount) || 0, [amount]);
+
+  const bonusPct = useDepositBonusPct();
+  const bonus = bonusFor(numericAmount, bonusPct);
 
   const [minimumFunding, setMinimumFunding] = useState(100);
 
@@ -308,6 +345,10 @@ export default function WalletPage() {
           </p>
         </div>
 
+        {bonusPct > 0 ? (
+          <BonusTicket pct={bonusPct} amount={numericAmount} bonus={bonus} />
+        ) : null}
+
         <div className="mt-8 grid grid-cols-3 gap-2.5 sm:gap-3">
           {presetAmounts.filter((value) => value >= minimumFunding).map((value) => {
             const selected = numericAmount === value;
@@ -358,7 +399,7 @@ export default function WalletPage() {
             <div>
               <p className="font-black text-[var(--foreground)]">{gatewayLabel ? `${gatewayLabel} bank transfer` : "Bank transfer"}</p>
               <p className="mt-1 text-sm leading-6 text-[var(--muted-foreground)]">
-                Transfer <strong className="text-[var(--foreground)]">{formatNaira(numericAmount)}</strong> to the reserved account below. Your verified transfer amount is what gets credited.
+                Transfer <strong className="text-[var(--foreground)]">{formatNaira(numericAmount)}</strong> to the reserved account below. {bonusPct > 0 ? `Your verified transfer amount plus the ${formatPct(bonusPct)}% bonus is what gets credited.` : "Your verified transfer amount is what gets credited."}
               </p>
             </div>
           </div>

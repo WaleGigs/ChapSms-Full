@@ -1,6 +1,7 @@
 import ProtectedRoute from "@/components/auth/ProtectedRoute";
 import DashboardShell from "@/components/dashboard/DashboardShell";
 import WelcomeNoticeModal from "@/components/dashboard/WelcomeNoticeModal";
+import DepositBonusModal from "@/components/dashboard/DepositBonusModal";
 import MaintenanceGate from "@/components/dashboard/MaintenanceGate";
 import { WalletProvider } from "@/context/WalletContext";
 
@@ -26,6 +27,9 @@ export default function DashboardLayout({
          * "successful login -> dashboard paint" critical path.
          */}
         <WelcomeNoticeModal />
+
+        {/* Waits for the announcement above to close before it opens. */}
+        <DepositBonusModal />
       </WalletProvider>
       </MaintenanceGate>
     </ProtectedRoute>
